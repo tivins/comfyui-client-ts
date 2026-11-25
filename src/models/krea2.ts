@@ -11,12 +11,12 @@ import {
 } from "../workflow";
 
 export const KREA2_DEFAULTS = {
-  unetName: "museByStableYogi_v35Int8Extended.safetensors",
+  unetName: "krea2_turbo_int8_convrot.safetensors",
   width: 960,
   height: 1472,
   samplerName: Sampler.Euler,
   seed: 42,
-  steps: 16,
+  steps: 8,
   cfg: 1.5,
   scheduler: Scheduler.Simple,
   loras: [],
@@ -159,6 +159,9 @@ export type FitMode = (typeof FitMode)[keyof typeof FitMode];
 
 export const KREA2_EDIT_DEFAULTS = {
   ...KREA2_DEFAULTS,
+  // The identity edit LoRA was only checked on this UNET at 16 steps, not on the turbo one.
+  unetName: "museByStableYogi_v35Int8Extended.safetensors",
+  steps: 16,
   editLora: { model: "krea2_identity_edit_v1_2_r128.safetensors", weight: 1 },
   refBoost: 4,
   groundingPx: 768,

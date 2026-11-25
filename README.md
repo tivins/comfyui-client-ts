@@ -162,7 +162,7 @@ bun generate --prompt "a young cat walking on a table, daylight" --negative "blu
 
 Fichiers côté serveur :
 
-- UNET `museByStableYogi_v35Int8Extended.safetensors`
+- UNET `krea2_turbo_int8_convrot.safetensors` (turbo, 8 pas ; la retouche `generateKrea2Edit` garde `museByStableYogi_v35Int8Extended.safetensors` à 16 pas)
 - CLIP `qwen3vl_4b_fp8_scaled.safetensors`
 - VAE `qwen_image_vae.safetensors`
 
@@ -202,11 +202,11 @@ const paths = await generateKrea2(options, settings);
 
 | Champ | Défaut |
 | --- | --- |
-| `unetName` | `museByStableYogi_v35Int8Extended.safetensors` |
+| `unetName` | `krea2_turbo_int8_convrot.safetensors` |
 | `width` × `height` | 960 × 1472 |
 | `samplerName` | `euler` |
 | `seed` | `42` |
-| `steps` | `16` |
+| `steps` | `8` |
 | `cfg` | `1.5` |
 | `scheduler` | `simple` |
 

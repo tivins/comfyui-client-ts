@@ -209,11 +209,11 @@ describe("buildKrea2Prompt", () => {
   test("garde les défauts du workflow krea2_safetensor", () => {
     const graph = buildKrea2Prompt(kreaOptions);
 
-    expect(graph["1"]?.inputs.unet_name).toBe("museByStableYogi_v35Int8Extended.safetensors");
+    expect(graph["1"]?.inputs.unet_name).toBe("krea2_turbo_int8_convrot.safetensors");
     expect(graph["11"]?.inputs.width).toBe(960);
     expect(graph["11"]?.inputs.height).toBe(1472);
     expect(graph["2"]?.inputs.seed).toBe(42);
-    expect(graph["2"]?.inputs.steps).toBe(16);
+    expect(graph["2"]?.inputs.steps).toBe(8);
     expect(graph["2"]?.inputs.cfg).toBe(1.5);
     expect(graph["2"]?.inputs.sampler_name).toBe("euler");
     expect(graph["2"]?.inputs.scheduler).toBe("simple");
@@ -238,6 +238,8 @@ describe("buildKrea2Prompt", () => {
 
 const editOptions: Krea2EditOptions = {
   ...kreaOptions,
+  unetName: KREA2_EDIT_DEFAULTS.unetName,
+  steps: KREA2_EDIT_DEFAULTS.steps,
   negativePrompt: "",
   referenceImage: "ref.png",
   editLora: KREA2_EDIT_DEFAULTS.editLora,

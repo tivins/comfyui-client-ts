@@ -46,7 +46,7 @@ test("l'entrée du paquet expose l'API publique", () => {
   expect(DEFAULT_SERVER).toBe("http://127.0.0.1:8188");
   expect(typeof runGraph).toBe("function");
   expect(QWEN_IMAGE_DEFAULTS.steps).toBe(25);
-  expect(KREA2_DEFAULTS.unetName).toBe("museByStableYogi_v35Int8Extended.safetensors");
+  expect(KREA2_DEFAULTS.unetName).toBe("krea2_turbo_int8_convrot.safetensors");
   expect(KREA2_DEFAULTS.cfg).toBe(1.5);
   expect(typeof buildKrea2Prompt).toBe("function");
   expect(typeof generateKrea2).toBe("function");

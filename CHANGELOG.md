@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.0 — 2026-11-25
+
+`KREA2_DEFAULTS` passe au Krea 2 turbo : `unetName` vaut `krea2_turbo_int8_convrot.safetensors` et `steps` 8 (au lieu de `museByStableYogi_v35Int8Extended.safetensors` à 16 pas). Sur une RTX 5060 Ti, une image de 1 Mpx prend ~20 s au lieu de ~45 s, sans perte visible sur des croquis de storyboard (essais de demo_videos). Le serveur doit avoir ce fichier dans `diffusion_models`. `KREA2_EDIT_DEFAULTS` garde l'ancien UNET à 16 pas : la LoRA de retouche d'identité n'a pas été essayée sur le turbo. `unetName` et `steps` donnés à la main redonnent l'ancien comportement. Demandé par l'utilisateur depuis demo_videos.
+
 ## 0.32.0 — 2026-11-25
 
 `generateMiniMaxH3PoseSkeleton({ video, maxPeople })` dessine les squelettes d'une vidéo (RT-DETR puis SDPose, comme `pose`) et les enregistre en vidéo muette à la cadence de la source (préfixe `MINIMAX_H3_POSE_PREFIX`, graphe `buildMiniMaxH3PoseSkeletonPrompt`). `MiniMaxH3Pose` gagne `drawn` (`false` dans `MINIMAX_H3_POSE_DEFAULTS`) : avec `true`, `video` montre déjà les squelettes et va droit au ControlNet, sans RT-DETR ni SDPose. Un `MiniMaxH3Pose` écrit à la main doit maintenant donner `drawn` ; partir de `MINIMAX_H3_POSE_DEFAULTS` suffit. Demandé par llm-multi-ts.
