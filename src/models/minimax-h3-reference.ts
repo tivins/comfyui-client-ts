@@ -1,0 +1,254 @@
+import {type GenerateSettings} from "../client";
+import {runGraphWithUploads} from "../upload";
+import {applyMeta, chainLoras, type ApiInput, type ApiPrompt, type LoRA} from "../workflow";
+import {MINIMAX_H3_LAST_FRAME_PREFIX, minimaxH3FrameCount, videoFirst} from "./minimax-h3";
+
+/** Diffusion ref2va int8 de Comfy-Org (19,5 Go, `download_minimax_h3.sh ref2va`), autre que la fl2va. */
+export const MINIMAX_H3_REF2VA_UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors";
+
+/** LoRA Turbo 4 pas de ref2va (`models/loras/`). */
+const TURBO_LORA = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
+const TURBO_STEPS = 4;
+const FPS = 24;
+
+/** Limites du nœud `MiniMaxH3ReferenceToVideo`. */
+export const MINIMAX_H3_MAX_REFERENCE_IMAGES = 9;
+export const MINIMAX_H3_MAX_REFERENCE_VIDEOS = 3;
+
+/** Pose de `pose` : SDPose sur les personnes trouvées par RT-DETR, puis ControlNet Fun Union. */
+export type MiniMaxH3Pose = {
+    /**
+     * Vidéo dont les squelettes guident le mouvement. Pour `buildMiniMaxH3ReferencePrompt`, nom
+     * dans `input` ; pour `generateMiniMaxH3Reference`, chemin local. Lue à sa cadence : la
+     * donner à 24 images/s. Plus longue que la vidéo, sa fin est ignorée ; plus courte, sa
+     * dernière pose est tenue.
+     */
+    video: string;
+    /** Force du ControlNet : 1 copie la pose, 0,5 garde le rythme mais laisse inventer les gestes. */
+    strength: number;
+    /** Nombre maximal de personnes suivies dans la vidéo. */
+    maxPeople: number;
+};
+
+export const MINIMAX_H3_POSE_DEFAULTS = {strength: 1, maxPeople: 2} as const satisfies Omit<MiniMaxH3Pose, "video">;
+
+/** Fichiers de la pose : ControlNet, détecteur de personnes, SDPose. */
+const CONTROLNET_PATCH = "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors";
+const RTDETR = "rt_detr_v4-x-hgnet_fp16.safetensors";
+const SDPOSE = "sdpose_wholebody_fp16.safetensors";
+
+/** 1024 × 576 (16:9, 0,59 Mpx), 5 s, 20 pas : la taille des essais sur une 5060 Ti 16 Go. */
+export const MINIMAX_H3_REFERENCE_DEFAULTS = {
+    referenceImages: [],
+    referenceVideos: [],
+    referenceSize: "match",
+    pose: null,
+    width: 1024,
+    height: 576,
+    seed: 42,
+    duration: 5,
+    steps: 20,
+    turbo: false,
+    loras: [],
+    unetName: MINIMAX_H3_REF2VA_UNET,
+    saveLastFrame: true,
+} as const satisfies Omit<MiniMaxH3ReferenceOptions, "prompt">;
+
+export type MiniMaxH3ReferenceOptions = {
+    /**
+     * Le modèle lit `<Picture n>` (n-ième de `referenceImages`) et `<Video n>` ; une ligne
+     * `Audio:` décrit le son. Il suit bien une phrase par référence (« <Picture 1> is the
+     * woman: keep her face … exactly as in <Picture 1> ») et le rôle de chaque vidéo
+     * (« Use <Video 1> only for body motion and camera movement »).
+     */
+    prompt: string;
+    /** 0 à 9 images (personnages, objets, lieu). Noms dans `input` ou chemins locaux, comme `pose.video`. */
+    referenceImages: string[];
+    /**
+     * 0 à 3 vidéos (mouvement, caméra, rythme), 2 à 15 s à 24 images/s. Sans un prompt qui dit
+     * ce qu'il faut en prendre, la vidéo est recopiée tout entière, décor compris.
+     */
+    referenceVideos: string[];
+    /** `match` réduit les images à la taille de la vidéo ; `max` les garde jusqu'à 2048 px de petit côté (identité plus fidèle, plusieurs fois plus lent). */
+    referenceSize: "match" | "max";
+    /** Mouvement copié d'une vidéo par ses squelettes (ControlNet pose), `null` sans. */
+    pose: MiniMaxH3Pose | null;
+    /** Multiples de 32. */
+    width: number;
+    height: number;
+    seed: number;
+    /** Secondes à 24 images/s, sur la grille 17k + 5 ; voir `minimaxH3FrameCount`. */
+    duration: number;
+    /** Pas sans `turbo`. */
+    steps: number;
+    /** LoRA Turbo ref2va 4 pas : `steps` est ignoré, environ 4 fois plus rapide, plus contrasté, son plus fort. */
+    turbo: boolean;
+    /** LoRA MiniMax H3, après la Turbo. */
+    loras: LoRA[];
+    /** Nom de fichier dans `models/diffusion_models/` : une diffusion ref2va. */
+    unetName: string;
+    /** Enregistre aussi la dernière image en PNG, comme `MiniMaxH3Options.saveLastFrame`. */
+    saveLastFrame: boolean;
+};
+
+/** Préfixe des vidéos ref2va ; la dernière image garde `MINIMAX_H3_LAST_FRAME_PREFIX`. */
+export const MINIMAX_H3_REFERENCE_PREFIX = "video/MiniMax_H3_ref";
+
+/** Lève une erreur si les références dépassent les limites du nœud. */
+function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImages" | "referenceVideos">): void {
+    if (options.referenceImages.length > MINIMAX_H3_MAX_REFERENCE_IMAGES) {
+        throw new Error(`MiniMax H3 ref2va : ${MINIMAX_H3_MAX_REFERENCE_IMAGES} images de référence au plus, pas ${options.referenceImages.length}`);
+    }
+    if (options.referenceVideos.length > MINIMAX_H3_MAX_REFERENCE_VIDEOS) {
+        throw new Error(`MiniMax H3 ref2va : ${MINIMAX_H3_MAX_REFERENCE_VIDEOS} vidéos de référence au plus, pas ${options.referenceVideos.length}`);
+    }
+}
+
+/**
+ * Graphe API des modèles de workflow « MiniMax H3 Reference to Video » (`video_minimax_h3_r2v`)
+ * et, avec `pose`, « MiniMax H3 Fun ControlNet Union » (`video_minimax_h3_fun_controlnet_union`).
+ *
+ * `MiniMaxH3ReferenceToVideo` (8) encode le prompt et les références : les images (`LoadImage`
+ * 20…28, entrées `ref_images.ref_image_<i>`) et les vidéos (`LoadVideo` 40… puis
+ * `GetVideoComponents` 50…, entrées `ref_videos.ref_video_<i>`, sans leur son). Échantillonnage
+ * comme l'i2v : `res_multistep` / `simple`, `BasicGuider` sans CFG. La LoRA Turbo (4) puis les
+ * `loras` (à partir de 130) suivent la diffusion (3). Avec `pose`, la vidéo (30, 31) passe par
+ * RT-DETR (32, 33) et SDPose (34 à 36) ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
+ * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
+ *
+ * `meta` s'ajoute au `_meta` du nœud 8.
+ */
+export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions, meta: Record<string, ApiInput> | null = null): ApiPrompt {
+    checkReferences(options);
+    const graph: ApiPrompt = {
+        "3": {inputs: {unet_name: options.unetName, weight_dtype: "default"}, class_type: "UNETLoader", _meta: {}},
+        "5": {inputs: {clip_name: "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", type: "minimax", device: "default"}, class_type: "CLIPLoader", _meta: {}},
+        "6": {inputs: {vae_name: "minimax_h3_video_vae_int8_convrot.safetensors"}, class_type: "VAELoader", _meta: {}},
+        "7": {inputs: {vae_name: "minimax_h3_audio_vae_fp32.safetensors"}, class_type: "VAELoader", _meta: {}},
+        "8": {
+            inputs: {
+                clip: ["5", 0],
+                vae: ["6", 0],
+                audio_vae: ["7", 0],
+                prompt: options.prompt,
+                width: options.width,
+                height: options.height,
+                length: minimaxH3FrameCount(options.duration),
+                ref_image_size: options.referenceSize,
+            },
+            class_type: "MiniMaxH3ReferenceToVideo",
+            _meta: {},
+        },
+        "9": {inputs: {noise_seed: options.seed}, class_type: "RandomNoise", _meta: {}},
+        "10": {inputs: {sampler_name: "res_multistep"}, class_type: "KSamplerSelect", _meta: {}},
+        "11": {
+            inputs: {model: ["3", 0], scheduler: "simple", steps: options.turbo ? TURBO_STEPS : options.steps, denoise: 1},
+            class_type: "BasicScheduler",
+            _meta: {},
+        },
+        "12": {inputs: {model: ["3", 0], conditioning: ["8", 0]}, class_type: "BasicGuider", _meta: {}},
+        "13": {
+            inputs: {noise: ["9", 0], guider: ["12", 0], sampler: ["10", 0], sigmas: ["11", 0], latent_image: ["8", 1]},
+            class_type: "SamplerCustomAdvanced",
+            _meta: {},
+        },
+        "14": {inputs: {samples: ["13", 0], vae: ["6", 0]}, class_type: "VAEDecode", _meta: {}},
+        "15": {inputs: {samples: ["13", 0], vae: ["7", 0]}, class_type: "VAEDecodeAudio", _meta: {}},
+        "16": {inputs: {images: ["14", 0], audio: ["15", 0], fps: FPS}, class_type: "CreateVideo", _meta: {}},
+        "17": {
+            inputs: {video: ["16", 0], filename_prefix: MINIMAX_H3_REFERENCE_PREFIX, format: "auto", codec: "auto"},
+            class_type: "SaveVideo",
+            _meta: {title: "Enregistrer la vidéo"},
+        },
+    };
+    const conditioning = graph["8"]!.inputs;
+
+    for (const [i, image] of options.referenceImages.entries()) {
+        const id = String(20 + i);
+        graph[id] = {inputs: {image}, class_type: "LoadImage", _meta: {title: `<Picture ${i + 1}>`}};
+        conditioning[`ref_images.ref_image_${i}`] = [id, 0];
+    }
+    for (const [i, file] of options.referenceVideos.entries()) {
+        const load = String(40 + i);
+        const frames = String(50 + i);
+        graph[load] = {inputs: {file}, class_type: "LoadVideo", _meta: {title: `<Video ${i + 1}>`}};
+        graph[frames] = {inputs: {video: [load, 0]}, class_type: "GetVideoComponents", _meta: {}};
+        conditioning[`ref_videos.ref_video_${i}`] = [frames, 0];
+    }
+
+    let model = "3";
+    if (options.turbo) {
+        graph["4"] = {inputs: {model: ["3", 0], lora_name: TURBO_LORA, strength_model: 1}, class_type: "LoraLoaderModelOnly", _meta: {}};
+        model = "4";
+    }
+    chainLoras(graph, options.loras, model, "12", 130);
+    model = (graph["12"]!.inputs.model as [string, number])[0];
+
+    if (options.pose !== null) {
+        const pose = options.pose;
+        graph["30"] = {inputs: {file: pose.video}, class_type: "LoadVideo", _meta: {title: "Vidéo de la pose"}};
+        graph["31"] = {inputs: {video: ["30", 0]}, class_type: "GetVideoComponents", _meta: {}};
+        graph["32"] = {inputs: {unet_name: RTDETR, weight_dtype: "default"}, class_type: "UNETLoader", _meta: {}};
+        graph["33"] = {
+            inputs: {model: ["32", 0], image: ["31", 0], threshold: 0.5, class_name: "person", max_detections: pose.maxPeople},
+            class_type: "RTDETR_detect",
+            _meta: {},
+        };
+        graph["34"] = {inputs: {ckpt_name: SDPOSE}, class_type: "CheckpointLoaderSimple", _meta: {}};
+        graph["35"] = {
+            inputs: {model: ["34", 0], vae: ["34", 2], image: ["31", 0], batch_size: 16, bboxes: ["33", 0]},
+            class_type: "SDPoseKeypointExtractor",
+            _meta: {},
+        };
+        graph["36"] = {
+            inputs: {
+                keypoints: ["35", 0], draw_body: true, draw_hands: true, draw_face: true, draw_feet: true,
+                stick_width: 4, face_point_size: 2, score_threshold: 0.5, draw_head: true,
+            },
+            class_type: "SDPoseDrawKeypoints",
+            _meta: {},
+        };
+        graph["60"] = {inputs: {name: CONTROLNET_PATCH}, class_type: "ModelPatchLoader", _meta: {}};
+        graph["61"] = {
+            inputs: {
+                model: [model, 0], model_patch: ["60", 0], vae: ["6", 0], strength: pose.strength,
+                start_percent: 0, end_percent: 1, control_video: ["36", 0],
+            },
+            class_type: "MiniMaxH3FunControlNetApply",
+            _meta: {},
+        };
+        model = "61";
+    }
+    graph["11"]!.inputs.model = [model, 0];
+    graph["12"]!.inputs.model = [model, 0];
+
+    if (options.saveLastFrame) {
+        graph["93"] = {inputs: {image: ["14", 0], batch_index: -1, length: 1}, class_type: "ImageFromBatch", _meta: {title: "Dernière image"}};
+        graph["94"] = {
+            inputs: {images: ["93", 0], filename_prefix: MINIMAX_H3_LAST_FRAME_PREFIX},
+            class_type: "SaveImage",
+            _meta: {title: "Enregistrer la dernière image"},
+        };
+    }
+
+    applyMeta(graph, "8", meta);
+    return graph;
+}
+
+/**
+ * Envoie les images, les vidéos de référence et la vidéo de la pose (chemins locaux), lance le
+ * graphe ref2va, attend la fin et enregistre la vidéo avec son son. Renvoie la vidéo d'abord,
+ * puis, avec `saveLastFrame`, le PNG de sa dernière image.
+ */
+export async function generateMiniMaxH3Reference(options: MiniMaxH3ReferenceOptions, settings: GenerateSettings = {}): Promise<string[]> {
+    checkReferences(options);
+    const images = options.referenceImages.length;
+    const videos = options.referenceVideos.length;
+    const paths = [...options.referenceImages, ...options.referenceVideos, options.pose?.video ?? null];
+    return videoFirst(await runGraphWithUploads(paths, settings, (names) => buildMiniMaxH3ReferencePrompt({
+        ...options,
+        referenceImages: names.slice(0, images) as string[],
+        referenceVideos: names.slice(images, images + videos) as string[],
+        pose: options.pose === null ? null : {...options.pose, video: names[images + videos]!},
+    }, settings.meta ?? null)));
+}

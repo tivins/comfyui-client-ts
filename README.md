@@ -92,7 +92,7 @@ const paths = await generateQwenImage(options, settings);
 
 `deleteFromServer` efface les fichiers produits du dossier `output` du serveur (`POST /api/output/delete`), puis retire le prompt de l'historique (`POST /history`) et de la file (`POST /queue`), avec `{ delete: [promptId] }`. Seuls les fichiers `type: "output"` sont effacés : ceux de `temp` restent, ComfyUI vide ce dossier au démarrage.
 
-Les fonctions `generate*` qui envoient des images (`generateMiniMaxH3`, `generateKrea2Edit`, `generateFlux3Klein`, `generateMiniMaxH3Image`, `generateWan22`) passent par `runGraphWithUploads` : avec `deleteFromServer`, elles effacent aussi du dossier `input` les images envoyées, que la génération réussisse ou non. Chaque envoi reçoit alors un nom unique (`cct-<8 hex>-ref.png`), pour que deux générations sur la même image ne se partagent pas un fichier. `deleteUploads(names, settings)` efface des envois à la main. Un fichier `input` qui apparaît dans l'historique (aperçu d'un `LoadVideo`) n'est jamais effacé : c'est une source. L'effacement des envois demande la version du custom node qui accepte `type: "input"`.
+Les fonctions `generate*` qui envoient des images (`generateMiniMaxH3`, `generateMiniMaxH3Reference`, `generateKrea2Edit`, `generateFlux3Klein`, `generateMiniMaxH3Image`, `generateWan22`) passent par `runGraphWithUploads` : avec `deleteFromServer`, elles effacent aussi du dossier `input` les images envoyées, que la génération réussisse ou non. Chaque envoi reçoit alors un nom unique (`cct-<8 hex>-ref.png`), pour que deux générations sur la même image ne se partagent pas un fichier. `deleteUploads(names, settings)` efface des envois à la main. Un fichier `input` qui apparaît dans l'historique (aperçu d'un `LoadVideo`) n'est jamais effacé : c'est une source. L'effacement des envois demande la version du custom node qui accepte `type: "input"`.
 
 ComfyUI n'a pas de route pour effacer un fichier. `POST /api/output/delete` vient du custom node `comfyui-delete-output` (pas encore publié), à placer dans `ComfyUI/custom_nodes/`.
 
@@ -424,6 +424,39 @@ NVFP4 contre int8, 512 × 768, 5 s, même image et même graine (2026-11-23) :
 L'int8 est donc la diffusion par défaut depuis 0.29.0. À graine égale, les deux suivent le même mouvement pendant ~2 s, puis divergent : une vidéo NVFP4 ne sert pas de brouillon à une vidéo int8. VRAM au plus 15,8 Go, RAM 10,9 Go, sans swap ; ComfyUI charge les modèles en VRAM dynamique et déborde en RAM si besoin. La première génération compte ~30 s de chargement. Sous 384p, le modèle échoue.
 
 Fichiers côté serveur, téléchargés par `download_minimax_h3.sh int8` du dépôt comfyui : diffusion `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (int8 de Comfy-Org, par défaut ; le script prend aussi la NVFP4 `minimax_h3_fl2va_pruned_nvfp4.safetensors` de lilcheaty, qui demande une carte Blackwell), CLIP `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`, VAE `minimax_h3_video_vae_int8_convrot.safetensors` et `minimax_h3_audio_vae_fp32.safetensors`, LoRA `minimax_h3_fl2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors` (pour `turbo`). ComfyUI 0.30.0 ou plus. Licence MiniMax H3 Community License : usage commercial permis, avec « MiniMax H3 » affiché dans l'interface du produit.
+
+## MiniMax H3 références → vidéo (ref2va, pose)
+
+`buildMiniMaxH3ReferencePrompt` reprend les modèles de workflow « MiniMax H3 Reference to Video » (`video_minimax_h3_r2v`) et, avec `pose`, « MiniMax H3 Fun ControlNet Union » (`video_minimax_h3_fun_controlnet_union`). Pas d'image de départ : `MiniMaxH3ReferenceToVideo` encode le prompt avec jusqu'à 9 images (`<Picture 1>`…) et 3 vidéos (`<Video 1>`…) de référence, sur la diffusion ref2va, autre que la fl2va. Avec `pose`, RT-DETR trouve les personnes d'une vidéo, SDPose dessine leurs squelettes et `MiniMaxH3FunControlNetApply` fait suivre ces poses aux corps, même à un animal.
+
+```ts
+import { generateMiniMaxH3Reference, MINIMAX_H3_POSE_DEFAULTS, MINIMAX_H3_REFERENCE_DEFAULTS } from "comfyui-client";
+
+const paths = await generateMiniMaxH3Reference({
+  ...MINIMAX_H3_REFERENCE_DEFAULTS,
+  referenceImages: ["refs/fisherman.png", "refs/dog.png"],
+  pose: null, // ou { ...MINIMAX_H3_POSE_DEFAULTS, video: "refs/dance.mp4" }
+  turbo: true,
+  prompt: `<Picture 1> is the old fisherman: keep his white beard and yellow raincoat exactly as in <Picture 1>. <Picture 2> is the border collie: keep its black, white and tan coat exactly as in <Picture 2>. Golden hour on a wooden pier. Slow tracking shot from the side. 0.0-2.0s: the dog from <Picture 2> runs ahead and turns back. 2.0-5.0s: the fisherman from <Picture 1> crouches and scratches its ear, saying warmly, "Come on, old friend."
+Audio: waves against the pier, paws on wood, his deep warm voice. No music.`,
+}, settings);
+```
+
+| Champ | Défaut | Nœud |
+| --- | --- | --- |
+| `prompt` | | `MiniMaxH3ReferenceToVideo` (8) |
+| `referenceImages` | `[]` | `LoadImage` (20…28) sur `ref_images.ref_image_<i>`, 9 au plus ; chemins locaux pour `generateMiniMaxH3Reference` |
+| `referenceVideos` | `[]` | `LoadVideo` (40…) et `GetVideoComponents` (50…) sur `ref_videos.ref_video_<i>`, 3 au plus, sans leur son ; 2 à 15 s à 24 images/s |
+| `referenceSize` | `"match"` | `ref_image_size` : `match` réduit les images à la taille de la vidéo, `max` les garde jusqu'à 2048 px de petit côté (identité plus fidèle, plusieurs fois plus lent) |
+| `pose` | `null` | `{ video, strength, maxPeople }` (`MINIMAX_H3_POSE_DEFAULTS` : 1, 2) : `LoadVideo` (30), RT-DETR (32, 33), SDPose (34 à 36), ControlNet (60, 61) branché après les LoRA. Vidéo lue à sa cadence : la donner à 24 images/s |
+| `width` × `height` | 1024 × 576 | multiples de 32 |
+| `seed`, `duration`, `steps`, `loras`, `saveLastFrame` | 42, 5, 20, `[]`, `true` | comme l'image → vidéo |
+| `turbo` | `false` | LoRA Turbo ref2v 4 pas (`minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors`) |
+| `unetName` | `MINIMAX_H3_REF2VA_UNET` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` |
+
+Le prompt compte beaucoup : une phrase par image (« <Picture 1> is the woman: keep her face … exactly as in <Picture 1> »), un seul mouvement de caméra, des actions minutées (« 0.0-1.8s: … »), le son à part avec « No music. ». Une vidéo de référence est recopiée tout entière, décor compris, si le prompt ne dit pas ce qu'il faut en prendre (« Use <Video 1> only for body motion, timing and camera movement »), et même alors son décor peut rester en fond.
+
+Mesures sur une RTX 5060 Ti 16 Go, 1024 × 576, 5 s : 591 s en 20 pas (2 images), 134 s en Turbo (plus contrasté, détails un peu lissés, son à −0,5 dB crête), 170 à 320 s en Turbo avec `pose`. SDPose perd le squelette d'une personne de dos ou bras croisés ; deux personnes qui se cachent l'une l'autre fusionnent un instant. Fichiers : `download_minimax_h3.sh ref2va` (diffusion, LoRA Turbo ref2v), plus pour la pose `minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors` (`model_patches/`), `rt_detr_v4-x-hgnet_fp16.safetensors` (`diffusion_models/`) et `sdpose_wholebody_fp16.safetensors` (`checkpoints/`).
 
 ## MiniMax Music 3
 

@@ -1,0 +1,156 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+
+import {
+  buildMiniMaxH3ReferencePrompt,
+  generateMiniMaxH3Reference,
+  MINIMAX_H3_POSE_DEFAULTS,
+  MINIMAX_H3_REF2VA_UNET,
+  MINIMAX_H3_REFERENCE_DEFAULTS,
+  MINIMAX_H3_REFERENCE_PREFIX,
+  type MiniMaxH3ReferenceOptions,
+} from "./minimax-h3-reference.ts";
+
+const options: MiniMaxH3ReferenceOptions = {
+  ...MINIMAX_H3_REFERENCE_DEFAULTS,
+  referenceImages: ["man.png", "dog.png"],
+  prompt: "<Picture 1> is the fisherman. <Picture 2> is the dog.",
+  seed: 7,
+};
+
+const originalFetch = globalThis.fetch;
+const directories: string[] = [];
+
+afterEach(async () => {
+  globalThis.fetch = originalFetch;
+  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe("buildMiniMaxH3ReferencePrompt", () => {
+  test("branche les images dans l'ordre, la taille, la durée et la graine", () => {
+    const graph = buildMiniMaxH3ReferencePrompt(options);
+    const r2v = graph["8"]?.inputs;
+
+    expect(graph["8"]?.class_type).toBe("MiniMaxH3ReferenceToVideo");
+    expect(r2v?.prompt).toBe(options.prompt);
+    expect([r2v?.width, r2v?.height, r2v?.length, r2v?.ref_image_size]).toEqual([1024, 576, 124, "match"]);
+    expect(graph["20"]?.inputs.image).toBe("man.png");
+    expect(graph["21"]?.inputs.image).toBe("dog.png");
+    expect(r2v?.["ref_images.ref_image_0"]).toEqual(["20", 0]);
+    expect(r2v?.["ref_images.ref_image_1"]).toEqual(["21", 0]);
+    expect(r2v?.["ref_videos.ref_video_0"]).toBeUndefined();
+    expect(graph["9"]?.inputs.noise_seed).toBe(7);
+    expect(graph["3"]?.inputs.unet_name).toBe(MINIMAX_H3_REF2VA_UNET);
+    expect(graph["11"]?.inputs.steps).toBe(20);
+    expect(graph["11"]?.inputs.model).toEqual(["3", 0]);
+    expect(graph["12"]?.inputs.model).toEqual(["3", 0]);
+    expect(graph["17"]?.inputs.filename_prefix).toBe(MINIMAX_H3_REFERENCE_PREFIX);
+    expect(graph["94"]?.class_type).toBe("SaveImage");
+    expect(graph["4"]).toBeUndefined();
+    expect(graph["61"]).toBeUndefined();
+  });
+
+  test("branche les vidéos de référence sans leur son", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, referenceVideos: ["motion.mp4"] });
+
+    expect(graph["40"]?.class_type).toBe("LoadVideo");
+    expect(graph["40"]?.inputs.file).toBe("motion.mp4");
+    expect(graph["50"]?.inputs.video).toEqual(["40", 0]);
+    expect(graph["8"]?.inputs["ref_videos.ref_video_0"]).toEqual(["50", 0]);
+    expect(graph["8"]?.inputs["ref_video_audios.ref_video_audio_0"]).toBeUndefined();
+  });
+
+  test("Turbo 4 pas, puis les LoRA, puis le ControlNet de pose", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({
+      ...options,
+      turbo: true,
+      loras: [{ model: "style.safetensors", weight: 0.5 }],
+      pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: "dance.mp4", strength: 0.5 },
+    });
+
+    expect(graph["4"]?.inputs.lora_name).toBe("minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors");
+    expect(graph["130"]?.inputs.model).toEqual(["4", 0]);
+    expect(graph["61"]?.class_type).toBe("MiniMaxH3FunControlNetApply");
+    expect(graph["61"]?.inputs.model).toEqual(["130", 0]);
+    expect(graph["61"]?.inputs.strength).toBe(0.5);
+    expect(graph["61"]?.inputs.control_video).toEqual(["36", 0]);
+    expect(graph["30"]?.inputs.file).toBe("dance.mp4");
+    expect(graph["33"]?.inputs.max_detections).toBe(2);
+    expect(graph["11"]?.inputs.model).toEqual(["61", 0]);
+    expect(graph["12"]?.inputs.model).toEqual(["61", 0]);
+    expect(graph["11"]?.inputs.steps).toBe(4);
+  });
+
+  test("sans référence ni pose : texte → vidéo sur la diffusion ref2va", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...MINIMAX_H3_REFERENCE_DEFAULTS, prompt: "A cat.", saveLastFrame: false });
+
+    expect(Object.keys(graph["8"]!.inputs).some((key) => key.includes("."))).toBe(false);
+    expect(graph["93"]).toBeUndefined();
+  });
+
+  test("refuse plus de 9 images ou de 3 vidéos", () => {
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, referenceImages: Array(10).fill("a.png") })).toThrow("9 images");
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, referenceVideos: Array(4).fill("a.mp4") })).toThrow("3 vidéos");
+  });
+
+  test("ajoute meta au nœud 8", () => {
+    expect(buildMiniMaxH3ReferencePrompt(options, { run: "a" })["8"]?._meta.run).toBe("a");
+  });
+});
+
+describe("generateMiniMaxH3Reference", () => {
+  test("envoie images, vidéos et pose dans l'ordre, puis renvoie la vidéo d'abord", async () => {
+    const outputDir = await mkdtemp(join(tmpdir(), "minimax-h3-ref-"));
+    directories.push(outputDir);
+    const files = ["man.png", "motion.mp4", "dance.mp4"].map((name) => join(outputDir, name));
+    for (const file of files) await Bun.write(file, new Uint8Array([1]));
+    let postedPrompt = "";
+    let uploads = 0;
+
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/upload/image")) {
+        uploads += 1;
+        return Response.json({ name: `up${uploads}`, subfolder: "" });
+      }
+      if (url.endsWith("/prompt")) {
+        postedPrompt = String(init?.body);
+        return Response.json({ prompt_id: "abc" });
+      }
+      if (url.endsWith("/history/abc")) {
+        return Response.json({
+          abc: {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "94": { images: [{ filename: "clip_last.png", subfolder: "video", type: "output" }] },
+              "17": { images: [{ filename: "clip.mp4", subfolder: "video", type: "output" }] },
+            },
+          },
+        });
+      }
+      if (url.startsWith("http://127.0.0.1:9/view?")) {
+        return new Response(new Uint8Array([4, 5]));
+      }
+      throw new Error(`requête inattendue : ${url}`);
+    }) as typeof fetch;
+
+    const paths = await generateMiniMaxH3Reference(
+      {
+        ...options,
+        referenceImages: [files[0]!],
+        referenceVideos: [files[1]!],
+        pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: files[2]! },
+      },
+      { server: "http://127.0.0.1:9", outputDir },
+    );
+
+    const graph = JSON.parse(postedPrompt).prompt as Record<string, { inputs: Record<string, unknown> }>;
+    expect(graph["20"]?.inputs.image).toBe("up1");
+    expect(graph["40"]?.inputs.file).toBe("up2");
+    expect(graph["30"]?.inputs.file).toBe("up3");
+    expect(paths[0]).toEndWith("-clip.mp4");
+    expect(paths[1]).toEndWith("-clip_last.png");
+  });
+});
