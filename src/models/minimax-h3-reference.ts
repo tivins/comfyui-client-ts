@@ -26,11 +26,19 @@ export type MiniMaxH3Pose = {
     video: string;
     /** Force du ControlNet : 1 copie la pose, 0,5 garde le rythme mais laisse inventer les gestes. */
     strength: number;
-    /** Nombre maximal de personnes suivies dans la vidéo. */
+    /** Nombre maximal de personnes suivies dans la vidéo (ignoré avec `drawn`). */
     maxPeople: number;
+    /**
+     * `video` montre déjà les squelettes (sortie de `generateMiniMaxH3PoseSkeleton`, ou dessin
+     * au même format) : elle va droit au ControlNet, sans RT-DETR ni SDPose.
+     */
+    drawn: boolean;
 };
 
-export const MINIMAX_H3_POSE_DEFAULTS = {strength: 1, maxPeople: 2} as const satisfies Omit<MiniMaxH3Pose, "video">;
+export const MINIMAX_H3_POSE_DEFAULTS = {strength: 1, maxPeople: 2, drawn: false} as const satisfies Omit<MiniMaxH3Pose, "video">;
+
+/** Préfixe des vidéos de squelettes de `generateMiniMaxH3PoseSkeleton`. */
+export const MINIMAX_H3_POSE_PREFIX = "video/MiniMax_H3_pose";
 
 /** Fichiers de la pose : ControlNet, détecteur de personnes, SDPose. */
 const CONTROLNET_PATCH = "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors";
@@ -113,7 +121,7 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
  * `GetVideoComponents` 50…, entrées `ref_videos.ref_video_<i>`, sans leur son). Échantillonnage
  * comme l'i2v : `res_multistep` / `simple`, `BasicGuider` sans CFG. La LoRA Turbo (4) puis les
  * `loras` (à partir de 130) suivent la diffusion (3). Avec `pose`, la vidéo (30, 31) passe par
- * RT-DETR (32, 33) et SDPose (34 à 36) ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
+ * RT-DETR (32, 33) et SDPose (34 à 36), ou va droit au ControlNet avec `pose.drawn` ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
  * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
  *
  * `meta` s'ajoute au `_meta` du nœud 8.
@@ -186,33 +194,12 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
 
     if (options.pose !== null) {
         const pose = options.pose;
-        graph["30"] = {inputs: {file: pose.video}, class_type: "LoadVideo", _meta: {title: "Vidéo de la pose"}};
-        graph["31"] = {inputs: {video: ["30", 0]}, class_type: "GetVideoComponents", _meta: {}};
-        graph["32"] = {inputs: {unet_name: RTDETR, weight_dtype: "default"}, class_type: "UNETLoader", _meta: {}};
-        graph["33"] = {
-            inputs: {model: ["32", 0], image: ["31", 0], threshold: 0.5, class_name: "person", max_detections: pose.maxPeople},
-            class_type: "RTDETR_detect",
-            _meta: {},
-        };
-        graph["34"] = {inputs: {ckpt_name: SDPOSE}, class_type: "CheckpointLoaderSimple", _meta: {}};
-        graph["35"] = {
-            inputs: {model: ["34", 0], vae: ["34", 2], image: ["31", 0], batch_size: 16, bboxes: ["33", 0]},
-            class_type: "SDPoseKeypointExtractor",
-            _meta: {},
-        };
-        graph["36"] = {
-            inputs: {
-                keypoints: ["35", 0], draw_body: true, draw_hands: true, draw_face: true, draw_feet: true,
-                stick_width: 4, face_point_size: 2, score_threshold: 0.5, draw_head: true,
-            },
-            class_type: "SDPoseDrawKeypoints",
-            _meta: {},
-        };
+        const skeleton = pose.drawn ? loadPoseVideo(graph, pose.video, "Vidéo des squelettes") : addSkeleton(graph, pose.video, pose.maxPeople);
         graph["60"] = {inputs: {name: CONTROLNET_PATCH}, class_type: "ModelPatchLoader", _meta: {}};
         graph["61"] = {
             inputs: {
                 model: [model, 0], model_patch: ["60", 0], vae: ["6", 0], strength: pose.strength,
-                start_percent: 0, end_percent: 1, control_video: ["36", 0],
+                start_percent: 0, end_percent: 1, control_video: [skeleton, 0],
             },
             class_type: "MiniMaxH3FunControlNetApply",
             _meta: {},
@@ -233,6 +220,76 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
 
     applyMeta(graph, "8", meta);
     return graph;
+}
+
+/** `LoadVideo` (30) et ses images (31) ; renvoie le nœud des images. */
+function loadPoseVideo(graph: ApiPrompt, file: string, title: string): string {
+    graph["30"] = {inputs: {file}, class_type: "LoadVideo", _meta: {title}};
+    graph["31"] = {inputs: {video: ["30", 0]}, class_type: "GetVideoComponents", _meta: {}};
+    return "31";
+}
+
+/** Squelettes d'une vidéo : RT-DETR (32, 33) puis SDPose (34 à 36) ; renvoie le nœud du dessin. */
+function addSkeleton(graph: ApiPrompt, file: string, maxPeople: number): string {
+    loadPoseVideo(graph, file, "Vidéo de la pose");
+    graph["32"] = {inputs: {unet_name: RTDETR, weight_dtype: "default"}, class_type: "UNETLoader", _meta: {}};
+    graph["33"] = {
+        inputs: {model: ["32", 0], image: ["31", 0], threshold: 0.5, class_name: "person", max_detections: maxPeople},
+        class_type: "RTDETR_detect",
+        _meta: {},
+    };
+    graph["34"] = {inputs: {ckpt_name: SDPOSE}, class_type: "CheckpointLoaderSimple", _meta: {}};
+    graph["35"] = {
+        inputs: {model: ["34", 0], vae: ["34", 2], image: ["31", 0], batch_size: 16, bboxes: ["33", 0]},
+        class_type: "SDPoseKeypointExtractor",
+        _meta: {},
+    };
+    graph["36"] = {
+        inputs: {
+            keypoints: ["35", 0], draw_body: true, draw_hands: true, draw_face: true, draw_feet: true,
+            stick_width: 4, face_point_size: 2, score_threshold: 0.5, draw_head: true,
+        },
+        class_type: "SDPoseDrawKeypoints",
+        _meta: {},
+    };
+    return "36";
+}
+
+export type MiniMaxH3PoseSkeletonOptions = {
+    /** Vidéo source : nom dans `input` pour le graphe, chemin local pour `generateMiniMaxH3PoseSkeleton`. */
+    video: string;
+    /** Nombre maximal de personnes suivies. */
+    maxPeople: number;
+};
+
+/**
+ * Graphe qui dessine seulement les squelettes d'une vidéo (RT-DETR puis SDPose, comme `pose`)
+ * et les enregistre en vidéo muette (37, 38), à la cadence de la source. `meta` va sur 38.
+ */
+export function buildMiniMaxH3PoseSkeletonPrompt(options: MiniMaxH3PoseSkeletonOptions, meta: Record<string, ApiInput> | null = null): ApiPrompt {
+    const graph: ApiPrompt = {};
+    const skeleton = addSkeleton(graph, options.video, options.maxPeople);
+    graph["37"] = {inputs: {images: [skeleton, 0], fps: ["31", 2]}, class_type: "CreateVideo", _meta: {}};
+    graph["38"] = {
+        inputs: {video: ["37", 0], filename_prefix: MINIMAX_H3_POSE_PREFIX, format: "auto", codec: "auto"},
+        class_type: "SaveVideo",
+        _meta: {title: "Enregistrer les squelettes"},
+    };
+    applyMeta(graph, "38", meta);
+    return graph;
+}
+
+/**
+ * Envoie la vidéo (chemin local), en dessine les squelettes et enregistre la vidéo des os,
+ * réutilisable ensuite en `pose` avec `drawn: true` sans refaire la détection.
+ * Renvoie le chemin de la vidéo enregistrée.
+ */
+export async function generateMiniMaxH3PoseSkeleton(options: MiniMaxH3PoseSkeletonOptions, settings: GenerateSettings = {}): Promise<string> {
+    const paths = await runGraphWithUploads([options.video], settings, ([video]) =>
+        buildMiniMaxH3PoseSkeletonPrompt({...options, video: video!}, settings.meta ?? null));
+    const saved = paths[0];
+    if (saved === undefined) throw new Error("MiniMax H3 : aucune vidéo de squelettes renvoyée");
+    return saved;
 }
 
 /**

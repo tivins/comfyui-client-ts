@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.0 — 2026-11-25
+
+`generateMiniMaxH3PoseSkeleton({ video, maxPeople })` dessine les squelettes d'une vidéo (RT-DETR puis SDPose, comme `pose`) et les enregistre en vidéo muette à la cadence de la source (préfixe `MINIMAX_H3_POSE_PREFIX`, graphe `buildMiniMaxH3PoseSkeletonPrompt`). `MiniMaxH3Pose` gagne `drawn` (`false` dans `MINIMAX_H3_POSE_DEFAULTS`) : avec `true`, `video` montre déjà les squelettes et va droit au ControlNet, sans RT-DETR ni SDPose. Un `MiniMaxH3Pose` écrit à la main doit maintenant donner `drawn` ; partir de `MINIMAX_H3_POSE_DEFAULTS` suffit. Demandé par llm-multi-ts.
+
 ## 0.31.0 — 2026-11-25
 
 `generateMiniMaxH3Reference` génère une vidéo MiniMax H3 sans image de départ, à partir de références (ref2va) : `referenceImages` (0 à 9, `<Picture n>`), `referenceVideos` (0 à 3, `<Video n>`, sans leur son), `referenceSize` (`match` ou `max`) et `pose`, une vidéo dont les squelettes (RT-DETR puis SDPose) guident le mouvement par le ControlNet Fun Union (`{ video, strength, maxPeople }`, `MINIMAX_H3_POSE_DEFAULTS`). `buildMiniMaxH3ReferencePrompt` reprend les modèles de workflow `video_minimax_h3_r2v` et `video_minimax_h3_fun_controlnet_union` : diffusion ref2va int8 (`MINIMAX_H3_REF2VA_UNET`), LoRA Turbo ref2v 4 pas avec `turbo`, puis les `loras`, puis le ControlNet ; dernière image en PNG avec `saveLastFrame`, comme l'image → vidéo. `MINIMAX_H3_REFERENCE_DEFAULTS` : 1024 × 576, 5 s, 20 pas. Plus de 9 images ou de 3 vidéos lèvent une erreur. Images et vidéos passent par `runGraphWithUploads` (effacées du serveur avec `deleteFromServer`). Graphe repris des essais du 2026-11-24 sur forge. Demandé par llm-multi-ts.

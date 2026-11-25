@@ -74,13 +74,16 @@ export {
     MINIMAX_H3_MAX_REFERENCE_IMAGES,
     MINIMAX_H3_MAX_REFERENCE_VIDEOS,
     MINIMAX_H3_POSE_DEFAULTS,
+    MINIMAX_H3_POSE_PREFIX,
     MINIMAX_H3_REF2VA_UNET,
     MINIMAX_H3_REFERENCE_DEFAULTS,
     MINIMAX_H3_REFERENCE_PREFIX,
+    buildMiniMaxH3PoseSkeletonPrompt,
     buildMiniMaxH3ReferencePrompt,
+    generateMiniMaxH3PoseSkeleton,
     generateMiniMaxH3Reference,
 } from "./models/minimax-h3-reference";
-export type {MiniMaxH3Pose, MiniMaxH3ReferenceOptions} from "./models/minimax-h3-reference";
+export type {MiniMaxH3Pose, MiniMaxH3PoseSkeletonOptions, MiniMaxH3ReferenceOptions} from "./models/minimax-h3-reference";
 
 export {
     MINIMAX_H3_IMAGE_DEFAULTS,

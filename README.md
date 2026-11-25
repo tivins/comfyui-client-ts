@@ -448,13 +448,15 @@ Audio: waves against the pier, paws on wood, his deep warm voice. No music.`,
 | `referenceImages` | `[]` | `LoadImage` (20…28) sur `ref_images.ref_image_<i>`, 9 au plus ; chemins locaux pour `generateMiniMaxH3Reference` |
 | `referenceVideos` | `[]` | `LoadVideo` (40…) et `GetVideoComponents` (50…) sur `ref_videos.ref_video_<i>`, 3 au plus, sans leur son ; 2 à 15 s à 24 images/s |
 | `referenceSize` | `"match"` | `ref_image_size` : `match` réduit les images à la taille de la vidéo, `max` les garde jusqu'à 2048 px de petit côté (identité plus fidèle, plusieurs fois plus lent) |
-| `pose` | `null` | `{ video, strength, maxPeople }` (`MINIMAX_H3_POSE_DEFAULTS` : 1, 2) : `LoadVideo` (30), RT-DETR (32, 33), SDPose (34 à 36), ControlNet (60, 61) branché après les LoRA. Vidéo lue à sa cadence : la donner à 24 images/s |
+| `pose` | `null` | `{ video, strength, maxPeople, drawn }` (`MINIMAX_H3_POSE_DEFAULTS` : 1, 2, `false`) : `LoadVideo` (30), RT-DETR (32, 33), SDPose (34 à 36), ControlNet (60, 61) branché après les LoRA. Avec `drawn`, `video` montre déjà les squelettes et va droit au ControlNet. Vidéo lue à sa cadence : la donner à 24 images/s |
 | `width` × `height` | 1024 × 576 | multiples de 32 |
 | `seed`, `duration`, `steps`, `loras`, `saveLastFrame` | 42, 5, 20, `[]`, `true` | comme l'image → vidéo |
 | `turbo` | `false` | LoRA Turbo ref2v 4 pas (`minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors`) |
 | `unetName` | `MINIMAX_H3_REF2VA_UNET` | `minimax_h3_ref2va_pruned_int8_convrot.safetensors` |
 
 Le prompt compte beaucoup : une phrase par image (« <Picture 1> is the woman: keep her face … exactly as in <Picture 1> »), un seul mouvement de caméra, des actions minutées (« 0.0-1.8s: … »), le son à part avec « No music. ». Une vidéo de référence est recopiée tout entière, décor compris, si le prompt ne dit pas ce qu'il faut en prendre (« Use <Video 1> only for body motion, timing and camera movement »), et même alors son décor peut rester en fond.
+
+`generateMiniMaxH3PoseSkeleton({ video, maxPeople }, settings)` dessine seulement les squelettes d'une vidéo (mêmes nœuds 30 à 36) et les enregistre en vidéo muette à la cadence de la source (`CreateVideo` 37, `SaveVideo` 38, préfixe `MINIMAX_H3_POSE_PREFIX`) ; `buildMiniMaxH3PoseSkeletonPrompt` donne le graphe. La vidéo des os se vérifie ou se retouche, puis revient en `pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: "bones.mp4", drawn: true }` sans refaire la détection. 64 s pour 5 s de vidéo sur forge.
 
 Mesures sur une RTX 5060 Ti 16 Go, 1024 × 576, 5 s : 591 s en 20 pas (2 images), 134 s en Turbo (plus contrasté, détails un peu lissés, son à −0,5 dB crête), 170 à 320 s en Turbo avec `pose`. SDPose perd le squelette d'une personne de dos ou bras croisés ; deux personnes qui se cachent l'une l'autre fusionnent un instant. Fichiers : `download_minimax_h3.sh ref2va` (diffusion, LoRA Turbo ref2v), plus pour la pose `minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors` (`model_patches/`), `rt_detr_v4-x-hgnet_fp16.safetensors` (`diffusion_models/`) et `sdpose_wholebody_fp16.safetensors` (`checkpoints/`).
 

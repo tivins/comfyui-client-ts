@@ -4,9 +4,12 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import {
+  buildMiniMaxH3PoseSkeletonPrompt,
   buildMiniMaxH3ReferencePrompt,
+  generateMiniMaxH3PoseSkeleton,
   generateMiniMaxH3Reference,
   MINIMAX_H3_POSE_DEFAULTS,
+  MINIMAX_H3_POSE_PREFIX,
   MINIMAX_H3_REF2VA_UNET,
   MINIMAX_H3_REFERENCE_DEFAULTS,
   MINIMAX_H3_REFERENCE_PREFIX,
@@ -97,6 +100,62 @@ describe("buildMiniMaxH3ReferencePrompt", () => {
 
   test("ajoute meta au nœud 8", () => {
     expect(buildMiniMaxH3ReferencePrompt(options, { run: "a" })["8"]?._meta.run).toBe("a");
+  });
+});
+
+describe("pose dessinée et squelettes", () => {
+  test("avec drawn, la vidéo va droit au ControlNet, sans RT-DETR ni SDPose", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({
+      ...options,
+      pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: "bones.mp4", drawn: true },
+    });
+
+    expect(graph["30"]?.inputs.file).toBe("bones.mp4");
+    expect(graph["61"]?.inputs.control_video).toEqual(["31", 0]);
+    for (const id of ["32", "33", "34", "35", "36"]) expect(graph[id]).toBeUndefined();
+  });
+
+  test("le graphe des squelettes dessine et enregistre une vidéo muette à la cadence de la source", () => {
+    const graph = buildMiniMaxH3PoseSkeletonPrompt({ video: "dance.mp4", maxPeople: 1 }, { source: "dance" });
+
+    expect(graph["30"]?.inputs.file).toBe("dance.mp4");
+    expect(graph["33"]?.inputs.max_detections).toBe(1);
+    expect(graph["37"]?.inputs).toEqual({ images: ["36", 0], fps: ["31", 2] });
+    expect(graph["38"]?.inputs.filename_prefix).toBe(MINIMAX_H3_POSE_PREFIX);
+    expect(graph["38"]?._meta).toMatchObject({ source: "dance" });
+    expect(Object.values(graph).some((node) => node.class_type === "MiniMaxH3FunControlNetApply")).toBe(false);
+  });
+
+  test("generateMiniMaxH3PoseSkeleton envoie la vidéo et renvoie la vidéo des os", async () => {
+    const outputDir = await mkdtemp(join(tmpdir(), "minimax-h3-pose-"));
+    directories.push(outputDir);
+    const video = join(outputDir, "dance.mp4");
+    await Bun.write(video, new Uint8Array([1]));
+    let postedPrompt = "";
+
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/upload/image")) return Response.json({ name: "up1", subfolder: "" });
+      if (url.endsWith("/prompt")) {
+        postedPrompt = String(init?.body);
+        return Response.json({ prompt_id: "abc" });
+      }
+      if (url.endsWith("/history/abc")) {
+        return Response.json({
+          abc: {
+            status: { completed: true, status_str: "success" },
+            outputs: { "38": { images: [{ filename: "bones.mp4", subfolder: "video", type: "output" }] } },
+          },
+        });
+      }
+      if (url.startsWith("http://127.0.0.1:9/view?")) return new Response(new Uint8Array([4, 5]));
+      throw new Error(`requête inattendue : ${url}`);
+    }) as typeof fetch;
+
+    const path = await generateMiniMaxH3PoseSkeleton({ video, maxPeople: 2 }, { server: "http://127.0.0.1:9", outputDir });
+
+    expect(JSON.parse(postedPrompt).prompt["30"].inputs.file).toBe("up1");
+    expect(path).toEndWith("-bones.mp4");
   });
 });
 
