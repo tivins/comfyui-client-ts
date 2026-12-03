@@ -134,6 +134,50 @@ describe("buildMiniMaxH3ReferencePrompt", () => {
     expect(buildMiniMaxH3ReferencePrompt(options)["63"]).toBeUndefined();
   });
 
+  test("upscale : latent vidéo ×2, son figé, un pas DMD, vidéo décodée de la passe 2 et son de la passe 1", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, width: 960, height: 544, pika: true, sparseAttention: true, upscale: true });
+
+    expect(graph["8"]?.inputs).toMatchObject({ width: 960, height: 544 });
+    expect(graph["70"]?.inputs.av_latent).toEqual(["13", 0]);
+    expect(graph["71"]?.class_type).toBe("MinimaxH3LatentUpscalerNode2D");
+    expect(graph["71"]?.inputs).toMatchObject({ latent: ["70", 0], mode: "scale by multiplier", "mode.scale": 2 });
+    expect(graph["72"]?.inputs.value).toBe(0);
+    expect(graph["73"]?.inputs).toEqual({ samples: ["70", 1], mask: ["72", 0] });
+    expect(graph["74"]?.inputs).toEqual({ video_latent: ["71", 0], audio_latent: ["73", 0] });
+    expect(graph["75"]?.inputs).toMatchObject({ model: ["3", 0], lora_name: "minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors" });
+    expect(graph["76"]?.inputs).toMatchObject({ model: ["75", 0], shift_video: 12, shift_audio: 3 });
+    expect(graph["77"]?.inputs).toMatchObject({ model: ["76", 0], scheduler: "simple", steps: 8 });
+    expect(graph["78"]?.inputs).toEqual({ sigmas: ["77", 0], step: 7 });
+    expect(graph["79"]?.inputs).toMatchObject({ model: ["76", 0], start_percent: 0.2, "selection.tau": 1.3 });
+    expect(graph["80"]?.inputs).toEqual({ model: ["79", 0], conditioning: ["8", 0] });
+    expect(graph["81"]?.inputs.sampler_name).toBe("euler");
+    expect(graph["82"]?.inputs).toEqual({ noise: ["9", 0], guider: ["80", 0], sampler: ["81", 0], sigmas: ["78", 1], latent_image: ["74", 0] });
+    expect(graph["14"]?.inputs.samples).toEqual(["82", 0]);
+    expect(graph["15"]?.inputs.samples).toEqual(["13", 0]);
+    expect(graph["12"]?.inputs.model).toEqual(["63", 0]);
+  });
+
+  test("upscale : les LoRA de l'utilisateur passent aussi sous la LoRA DMD", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, upscale: true, loras: [{ model: "style.safetensors", weight: 0.5 }] });
+
+    expect(graph["130"]?.inputs.model).toEqual(["3", 0]);
+    expect(graph["150"]?.inputs).toMatchObject({ model: ["75", 0], lora_name: "style.safetensors", strength_model: 0.5 });
+    expect(graph["76"]?.inputs.model).toEqual(["150", 0]);
+  });
+
+  test("sans upscale : pas de passe 2", () => {
+    const graph = buildMiniMaxH3ReferencePrompt(options);
+
+    expect(graph["70"]).toBeUndefined();
+    expect(graph["82"]).toBeUndefined();
+    expect(graph["14"]?.inputs.samples).toEqual(["13", 0]);
+  });
+
+  test("refuse upscale avec pose", () => {
+    const pose = { ...MINIMAX_H3_POSE_DEFAULTS, video: "dance.mp4" };
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, upscale: true, pose })).toThrow("`upscale` ne se combine pas avec `pose`");
+  });
+
   test("refuse turbo et pika ensemble", () => {
     expect(() => buildMiniMaxH3ReferencePrompt({ ...options, turbo: true, pika: true })).toThrow("pas les deux");
   });

@@ -22,6 +22,16 @@ const PIKA_SHIFT = {video: 12, audio: 3};
  * creux dédoublent les personnages et font glisser le décor.
  */
 const SPARSE_ATTENTION = {tau: 1.3, startPercent: 0.7};
+/**
+ * Passe 2 de `upscale` (workflows H3 de DENO, `download_minimax_h3.sh dmd`) : latent vidéo agrandi
+ * ×2 par l'upscaler 2D de LBH (nœud tiers `MinimaxH3LatentUpscalerNode2D`), puis le dernier pas
+ * d'un `simple` 8 pas de la LoRA DMD ref2va (`SplitSigmas` au 7e), `euler`, shift 12 / 3, en
+ * attention creuse dès 20 % comme chez DENO (un seul pas, toujours dans la fenêtre).
+ */
+const UPSCALER = "minimax_h3_latent_upscaler_2d_conv_v1_bf16.safetensors";
+const DMD_LORA = "minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors";
+const DMD_STEPS = 8;
+const UPSCALE_SPARSE_START = 0.2;
 const FPS = 24;
 
 /** Limites du nœud `MiniMaxH3ReferenceToVideo`. */
@@ -72,6 +82,7 @@ export const MINIMAX_H3_REFERENCE_DEFAULTS = {
     turbo: false,
     pika: false,
     sparseAttention: false,
+    upscale: false,
     loras: [],
     unetName: MINIMAX_H3_REF2VA_UNET,
     saveLastFrame: true,
@@ -119,7 +130,16 @@ export type MiniMaxH3ReferenceOptions = {
      * intacts. Demande le nœud `BlockSparseAttention` (cœur de ComfyUI) et un GPU Nvidia ou AMD.
      */
     sparseAttention: boolean;
-    /** LoRA MiniMax H3, après la Turbo ou la Pika. */
+    /**
+     * Seconde passe en double taille : la vidéo de `width` × `height` voit son latent agrandi ×2
+     * (upscaler LBH), puis un pas DMD la finit en 2 × `width` × 2 × `height` ; le son de la
+     * première passe est gardé tel quel. Essayé en 960 × 544 → 1920 × 1088, 8 s, avec `pika` et
+     * `sparseAttention` : 435 s sur 16 Go, détail net, mêmes identités et répliques. Demande le
+     * nœud tiers `MinimaxH3LatentUpscalerNode2D` (LBH) et `download_minimax_h3.sh dmd`, un GPU
+     * Nvidia ou AMD. Pas avec `pose`.
+     */
+    upscale: boolean;
+    /** LoRA MiniMax H3, après la Turbo ou la Pika ; aussi sous la LoRA DMD avec `upscale`. */
     loras: LoRA[];
     /** Nom de fichier dans `models/diffusion_models/` : une diffusion ref2va. */
     unetName: string;
@@ -140,10 +160,13 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
     }
 }
 
-/** Lève une erreur si `turbo` et `pika` sont demandés ensemble. */
-function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika">): void {
+/** Lève une erreur si `turbo` et `pika`, ou `upscale` et `pose`, sont demandés ensemble. */
+function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika" | "upscale" | "pose">): void {
     if (options.turbo && options.pika) {
         throw new Error("MiniMax H3 ref2va : `turbo` ou `pika`, pas les deux");
+    }
+    if (options.upscale && options.pose !== null) {
+        throw new Error("MiniMax H3 ref2va : `upscale` ne se combine pas avec `pose`");
     }
 }
 
@@ -158,7 +181,9 @@ function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika"
  * les `loras` (à partir de 130) suivent la diffusion (3). Avec `pika`, `KSamplerSelect` (10) passe
  * à `lcm`, 11 devient `ManualSigmas` et `MiniMaxH3SigmaShift` (62) se place avant le guide (12).
  * Avec `sparseAttention`, `BlockSparseAttention` (63) est le dernier patch avant le guide, après
- * le shift dont il lit les sigmas. Avec `pose`, la vidéo (30, 31) passe par
+ * le shift dont il lit les sigmas. Avec `upscale`, la passe 2 (70 à 82, LoRA de l'utilisateur à
+ * partir de 150) reprend le latent de 13 : vidéo agrandie (70, 71), son figé par un masque nul
+ * (72, 73), un pas DMD (82) ; 14 décode la vidéo de 82, 15 le son de 13. Avec `pose`, la vidéo (30, 31) passe par
  * RT-DETR (32, 33) et SDPose (34 à 36), ou va droit au ControlNet avec `pose.drawn` ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
  * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
  *
@@ -279,6 +304,8 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
     }
     graph["12"]!.inputs.model = [model, 0];
 
+    if (options.upscale) addUpscalePass(graph, options.loras);
+
     if (options.saveLastFrame) {
         graph["93"] = {inputs: {image: ["14", 0], batch_index: -1, length: 1}, class_type: "ImageFromBatch", _meta: {title: "Dernière image"}};
         graph["94"] = {
@@ -290,6 +317,65 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
 
     applyMeta(graph, "8", meta);
     return graph;
+}
+
+/**
+ * Passe 2 de `upscale` (workflow « R2V 7+1 » de DENO) : sépare le latent AV de 13 (70), agrandit
+ * la vidéo ×2 (71), fige le son par un masque nul (72, 73), recolle (74), puis un pas DMD (75 à
+ * 82) sur la diffusion 3, la LoRA DMD et les `loras` (150…). Le décodage vidéo (14) lit 82, le
+ * son (15) reste celui de 13.
+ */
+function addUpscalePass(graph: ApiPrompt, loras: LoRA[]): void {
+    graph["70"] = {inputs: {av_latent: ["13", 0]}, class_type: "LTXVSeparateAVLatent", _meta: {}};
+    graph["71"] = {
+        inputs: {
+            latent: ["70", 0],
+            model_name: UPSCALER,
+            mode: "scale by multiplier",
+            "mode.scale": 2,
+            sharpness: 1,
+            align: 32,
+            temporal_chunking: "chunked",
+            "temporal_chunking.chunk_frames": 32,
+            force_unload: true,
+            device: "cuda",
+            precision: "bf16",
+        },
+        class_type: "MinimaxH3LatentUpscalerNode2D",
+        _meta: {},
+    };
+    graph["72"] = {inputs: {value: 0, width: 64, height: 64}, class_type: "SolidMask", _meta: {}};
+    graph["73"] = {inputs: {samples: ["70", 1], mask: ["72", 0]}, class_type: "SetLatentNoiseMask", _meta: {}};
+    graph["74"] = {inputs: {video_latent: ["71", 0], audio_latent: ["73", 0]}, class_type: "LTXVConcatAVLatent", _meta: {}};
+    graph["75"] = {inputs: {model: ["3", 0], lora_name: DMD_LORA, strength_model: 1}, class_type: "LoraLoaderModelOnly", _meta: {}};
+    graph["76"] = {inputs: {model: ["75", 0], shift_video: PIKA_SHIFT.video, shift_audio: PIKA_SHIFT.audio}, class_type: "MiniMaxH3SigmaShift", _meta: {}};
+    chainLoras(graph, loras, "75", "76", 150);
+    graph["77"] = {inputs: {model: ["76", 0], scheduler: "simple", steps: DMD_STEPS, denoise: 1}, class_type: "BasicScheduler", _meta: {}};
+    graph["78"] = {inputs: {sigmas: ["77", 0], step: DMD_STEPS - 1}, class_type: "SplitSigmas", _meta: {}};
+    graph["79"] = {
+        inputs: {
+            model: ["76", 0],
+            selection: "sol-attn",
+            "selection.tau": SPARSE_ATTENTION.tau,
+            start_percent: UPSCALE_SPARSE_START,
+            end_percent: 1,
+            dense_blocks: "",
+            min_tokens: 12288,
+            extra_tokens: 256,
+            sink_conditioning: "exact_kv_and_rows",
+            verbose: false,
+        },
+        class_type: "BlockSparseAttention",
+        _meta: {},
+    };
+    graph["80"] = {inputs: {model: ["79", 0], conditioning: ["8", 0]}, class_type: "BasicGuider", _meta: {}};
+    graph["81"] = {inputs: {sampler_name: "euler"}, class_type: "KSamplerSelect", _meta: {}};
+    graph["82"] = {
+        inputs: {noise: ["9", 0], guider: ["80", 0], sampler: ["81", 0], sigmas: ["78", 1], latent_image: ["74", 0]},
+        class_type: "SamplerCustomAdvanced",
+        _meta: {},
+    };
+    graph["14"]!.inputs.samples = ["82", 0];
 }
 
 /** `LoadVideo` (30) et ses images (31) ; renvoie le nœud des images. */
