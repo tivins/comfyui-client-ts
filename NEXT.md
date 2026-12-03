@@ -31,6 +31,5 @@
 - Les fichiers générés sont dans `output/` (ignoré par git) ; ils s'écoutent avec la page de `/data/media/localGeneration`.
 - MiniMax H3 vidéo : la NVFP4 vient d'un dépôt communautaire (`lilcheaty/MiniMax-H3-NVFP4`) ; l'encodeur, les VAE et l'int8 de Comfy-Org (téléchargée sur forge) sont officiels.
 - Un graphe identique au précédent est servi par le cache de ComfyUI : avec `deleteFromServer`, son fichier a déjà été effacé, et `runGraph` lève une erreur qui le dit. Changer la graine.
-- `bunx tsc --noEmit` échoue sur `src/models/krea2.ts:163` depuis 0.33.0 : `KREA2_EDIT_DEFAULTS` donne `unetName`, absent de son type (`satisfies`). Les tests passent.
 - `KREA2_DEFAULTS` porte `loras` et `batchSize` : flow_editor a 2 tests en échec et une erreur de typage à cause de ça (noté dans son NEXT.md).
 - Publier une version : tag annoté `v<version>`, puis `git push --follow-tags origin master` et `git push --follow-tags github master`. Ailleurs : `github:tivins/comfyui-client-ts#v<version>`.

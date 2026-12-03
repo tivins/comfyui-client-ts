@@ -166,12 +166,7 @@ export const KREA2_EDIT_DEFAULTS = {
   refBoost: 4,
   groundingPx: 768,
   fitMode: FitMode.Fit,
-} as const satisfies {
-  editLora: LoRA;
-  refBoost: number;
-  groundingPx: number;
-  fitMode: FitMode;
-};
+} as const satisfies Omit<Krea2EditOptions, "prompt" | "negativePrompt" | "referenceImage">;
 
 export type Krea2EditOptions = Krea2Options & {
   /** Nom de l'image dans le dossier `input` du serveur, tel que le renvoie `uploadImage`. */

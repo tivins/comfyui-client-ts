@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.3 — 2026-12-03
+
+Typage : `KREA2_EDIT_DEFAULTS` est vérifié contre `Krea2EditOptions` (sans `prompt`, `negativePrompt` ni `referenceImage`). Depuis 0.33.0, `bunx tsc --noEmit` échouait sur `unetName`, absent du type de `satisfies`, ici et dans les projets qui vérifient les types de la lib. Valeurs inchangées.
+
 ## 0.36.2 — 2026-12-03
 
 Typage : la réponse de `POST /prompt` (`client.ts`) est typée (`{prompt_id?: unknown}`). Avec `bun-types` 1.4.4, `Response.json()` rend `unknown` et un projet qui vérifie les types de la lib (le worker guichet) échouait sur `body.prompt_id`. Comportement inchangé.
