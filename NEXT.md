@@ -8,6 +8,7 @@
 - ComfyUI 0.45.3 (2026-11-13) : Krea 2, MiniMax H3 Image, H3 vidéo (481 s, inchangé) et Music 3 (60 s en 138 s) vérifiés ; Qwen, FLUX 3 Klein, SeedVR2 et l'interpolation pas encore. Essais dans `output/comfy-0.45/`.
 
 ## En attente de toi
+- [ ] Vrai lot `cc-videos` avec `upscale` (`output/minimax-h3-ref/llm_upscale/`, prompt de qwen-vision) : doublons de la randonneuse et du chien dans le bateau dès ~6,7 s. Ils viennent de l'attention creuse de la passe 1 (dès 70 %) : la même passe 1 sans `sparseAttention` (352 s) a un bateau vide (`…stage1_dense…`, `boat_zoom.png`). Le pas DMD n'y est pour rien. À décider : `sparseAttention` réservée aux brouillons (doc lib + llm-multi-ts), ou essayer plus tard (dès 80 %).
 - [ ] Lyrics générées par LLM local : des didascalies `(Guitars chug)` sont chantées. Conseils donnés le 2026-10-18 (règles de lyrics dans le prompt, filtre qui retire `(…)` et les tags hors liste, schéma JSON en sections avec `tag` en enum, ou deux appels lyrics → caption). Rien codé. À décider : quoi faire, et où (projet du prompt LLM, ou un `sanitizeLyrics` ici).
 - [ ] Idée « voix » (John, June…) : description en anglais injectée telle quelle par le code dans la ligne `Vocal Gender & Timbre` (Singer A/B), le reste des Vocal Details écrit par le LLM. MiniMax Music 3 n'a pas de voix de référence : la voix variera d'un morceau à l'autre. À tester sur 3–4 morceaux avant de bâtir la bibliothèque.
 
@@ -24,6 +25,7 @@
 - Piste de llm-multi-ts (2026-10-18, rien décidé) : le délai de `waitForHistory` est fixe (30 min, `TIMEOUT_MS`, `client.ts:12`) et compte depuis l'envoi, attente dans la file ComfyUI comprise. Interroger `/queue` dirait si le job attend ou s'il tourne, et permettrait de ne compter que le temps d'exécution.
 
 ## Rappels
+- Scène F (port, `1796312206964-Krea2_00001_.png`) : le bateau est de l'autre côté du port, sans ponton, donc pas accessible à pied ; l'action « monter dans le bateau » est illogique dans ce décor et peut gêner le modèle. On garde quand même cette image pour comparer (choix de l'utilisateur, 2026-12-03).
 - Brouillon H3 ref2va : sans Turbo, 10 pas. La LoRA Turbo abîme le son (avis de l'utilisateur, 2026-12-03).
 - H3 vidéo int8, 5 s : ~25 s/pas en 768² (+55 s fixes), ~14 s/pas en 640² (+35 s).
 - À suivre : [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (leejet, sur ggml comme llama.cpp) : binaire compilé, GGUF, Qwen-Image, Z-Image, Wan 2.2, Flux 2 ; pas de MiniMax ni de musique. Alternative légère possible à ComfyUI pour un modèle courant (PC 8 Go, guichet).

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.1 — 2026-12-03
+
+Documentation : `MiniMaxH3ReferenceOptions.sparseAttention` devient un réglage de brouillon. Dans un lot `cc-videos` sur la scène du port (prompt écrit par le LLM, montée dans le bateau minutée à 6 s), l'attention creuse dès 70 % du calcul a mis des doubles de la randonneuse et du chien dans le bateau ; la même première passe sans elle (352 s au lieu de 211 s) n'en a pas. Le pas DMD de `upscale` n'y était pour rien. La doc de `upscale` conseille de s'en passer pour un rendu final. Code inchangé. Demandé par l'utilisateur.
+
 ## 0.36.0 — 2026-12-03
 
 `MiniMaxH3ReferenceOptions.upscale` (`false` dans `MINIMAX_H3_REFERENCE_DEFAULTS`) : seconde passe en double taille, reprise du workflow « R2V 7+1 » de DENO. Le latent vidéo de la première passe est agrandi ×2 par l'upscaler 2D de LBH (`MinimaxH3LatentUpscalerNode2D`, nœud tiers), le son est figé par un masque nul, puis un seul pas DMD (LoRA DMD ref2va 8 pas, dernier pas d'un `simple` 8 pas, `euler`, shift 12 / 3, attention creuse) finit l'image en 2 × `width` × 2 × `height`. Le son enregistré est celui de la première passe. Les `loras` passent aussi sous la LoRA DMD. Sur la scène à trois personnages et quatre images (8 s, 960 × 544 → 1920 × 1088, `pika` et `sparseAttention`) : 435 s sur 16 Go, détail net, mêmes identités, répliques exactes, son inchangé (écart −52 dB avec le son repris de la passe 2). `upscale` avec `pose` lève une erreur. Le serveur doit avoir le nœud de LBH ([Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler), commit `f34cadb`), l'upscaler dans `latent_upscale_models/` et la LoRA DMD dans `loras` (`download_minimax_h3.sh dmd`). Un `MiniMaxH3ReferenceOptions` écrit à la main doit maintenant donner `upscale` ; partir de `MINIMAX_H3_REFERENCE_DEFAULTS` suffit. Demandé par l'utilisateur.

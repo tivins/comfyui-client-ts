@@ -19,7 +19,8 @@ const PIKA_SHIFT = {video: 12, audio: 3};
 /**
  * Attention creuse (`BlockSparseAttention`, sol-attn) : tau 1,3 comme les workflows de DENO,
  * mais dense jusqu'à 70 % du calcul. Plus tôt (20 %, défaut du nœud), les premiers pas en
- * creux dédoublent les personnages et font glisser le décor.
+ * creux dédoublent les personnages et font glisser le décor. Même dès 70 %, une action vers un
+ * autre point du décor (monter dans un bateau) a donné des doublons : réglage de brouillon.
  */
 const SPARSE_ATTENTION = {tau: 1.3, startPercent: 0.7};
 /**
@@ -127,14 +128,17 @@ export type MiniMaxH3ReferenceOptions = {
     /**
      * Attention creuse (sol-attn, tau 1,3) sur les derniers 30 % du calcul : avec `pika`, 3 pas
      * creux sur 6, 272 s au lieu de 434 s (8 s, 1024 × 576), même scène, son et répliques
-     * intacts. Demande le nœud `BlockSparseAttention` (cœur de ComfyUI) et un GPU Nvidia ou AMD.
+     * intacts. Pour les brouillons : sur une scène où la randonneuse monte dans un bateau, elle a
+     * fait apparaître des doubles de la randonneuse et du chien, absents sans elle. Demande le
+     * nœud `BlockSparseAttention` (cœur de ComfyUI) et un GPU Nvidia ou AMD.
      */
     sparseAttention: boolean;
     /**
      * Seconde passe en double taille : la vidéo de `width` × `height` voit son latent agrandi ×2
      * (upscaler LBH), puis un pas DMD la finit en 2 × `width` × 2 × `height` ; le son de la
-     * première passe est gardé tel quel. Essayé en 960 × 544 → 1920 × 1088, 8 s, avec `pika` et
-     * `sparseAttention` : 435 s sur 16 Go, détail net, mêmes identités et répliques. Demande le
+     * première passe est gardé tel quel. Essayé en 960 × 544 → 1920 × 1088, 8 s, avec `pika` :
+     * passe 1 en 352 s, pas DMD en ~110 s sur 16 Go, détail net, mêmes identités et répliques. Pour
+     * un rendu final, sans `sparseAttention` (doublons possibles, voir ce champ). Demande le
      * nœud tiers `MinimaxH3LatentUpscalerNode2D` (LBH) et `download_minimax_h3.sh dmd`, un GPU
      * Nvidia ou AMD. Pas avec `pose`.
      */
