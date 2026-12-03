@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.2 — 2026-12-03
+
+Typage : la réponse de `POST /prompt` (`client.ts`) est typée (`{prompt_id?: unknown}`). Avec `bun-types` 1.4.4, `Response.json()` rend `unknown` et un projet qui vérifie les types de la lib (le worker guichet) échouait sur `body.prompt_id`. Comportement inchangé.
+
 ## 0.36.1 — 2026-12-03
 
 Documentation : `MiniMaxH3ReferenceOptions.sparseAttention` devient un réglage de brouillon. Dans un lot `cc-videos` sur la scène du port (prompt écrit par le LLM, montée dans le bateau minutée à 6 s), l'attention creuse dès 70 % du calcul a mis des doubles de la randonneuse et du chien dans le bateau ; la même première passe sans elle (352 s au lieu de 211 s) n'en a pas. Le pas DMD de `upscale` n'y était pour rien. La doc de `upscale` conseille de s'en passer pour un rendu final. Code inchangé. Demandé par l'utilisateur.

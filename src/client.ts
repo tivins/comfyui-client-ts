@@ -63,7 +63,7 @@ async function queuePrompt(base: string, prompt: ApiPrompt, clientId?: string): 
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({prompt, client_id: clientId}),
     });
-    const body = await response.json();
+    const body = await response.json() as {prompt_id?: unknown};
     if (!response.ok) {
         throw new Error(`ComfyUI a refusé le graphe (${response.status}) : ${JSON.stringify(body)}`);
     }
