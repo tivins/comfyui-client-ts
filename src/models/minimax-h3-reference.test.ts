@@ -8,6 +8,7 @@ import {
   buildMiniMaxH3ReferencePrompt,
   generateMiniMaxH3PoseSkeleton,
   generateMiniMaxH3Reference,
+  MINIMAX_H3_CONTEXT_FRAMES,
   MINIMAX_H3_POSE_DEFAULTS,
   MINIMAX_H3_POSE_PREFIX,
   MINIMAX_H3_REF2VA_UNET,
@@ -194,6 +195,47 @@ describe("buildMiniMaxH3ReferencePrompt", () => {
     expect(() => buildMiniMaxH3ReferencePrompt({ ...options, referenceVideos: Array(4).fill("a.mp4") })).toThrow("3 vidéos");
   });
 
+  test("continueFrom : 22 dernières images et leur son ancrés en frame 0, puis coupés de la sortie", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, duration: 7, continueFrom: "prev.mp4" });
+
+    expect(graph["100"]?.inputs.file).toBe("prev.mp4");
+    expect(graph["101"]?.inputs.video).toEqual(["100", 0]);
+    expect(graph["102"]?.inputs).toEqual({ image: ["101", 0], batch_index: -22, length: 22 });
+    expect(graph["103"]?.inputs).toEqual({ audio: ["101", 1], start_index: -22 / 24, duration: 22 / 24 });
+    expect(graph["104"]?.class_type).toBe("MiniMaxH3AddGuide");
+    expect(graph["104"]?.inputs).toEqual({
+      positive: ["8", 0], vae: ["6", 0], audio_vae: ["7", 0], latent: ["8", 1], image: ["102", 0], audio: ["103", 0], frame_idx: 0,
+    });
+    expect(graph["12"]?.inputs.conditioning).toEqual(["104", 0]);
+    expect(graph["105"]?.inputs).toMatchObject({ image: ["14", 0], batch_index: 22 });
+    expect(graph["106"]?.inputs).toMatchObject({ audio: ["15", 0], start_index: 22 / 24 });
+    expect(graph["16"]?.inputs).toMatchObject({ images: ["105", 0], audio: ["106", 0] });
+    expect(graph["93"]?.inputs.image).toEqual(["14", 0]);
+    expect(MINIMAX_H3_CONTEXT_FRAMES).toBe(22);
+  });
+
+  test("continueFrom avec upscale : la passe 2 garde le conditionnement de 8 et la coupe lit la vidéo de 82", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, upscale: true, continueFrom: "prev.mp4" });
+
+    expect(graph["12"]?.inputs.conditioning).toEqual(["104", 0]);
+    expect(graph["80"]?.inputs.conditioning).toEqual(["8", 0]);
+    expect(graph["14"]?.inputs.samples).toEqual(["82", 0]);
+    expect(graph["105"]?.inputs.image).toEqual(["14", 0]);
+  });
+
+  test("sans continueFrom : pas de nœud 100 à 106", () => {
+    const graph = buildMiniMaxH3ReferencePrompt(options);
+
+    for (const id of ["100", "101", "102", "103", "104", "105", "106"]) expect(graph[id]).toBeUndefined();
+    expect(graph["12"]?.inputs.conditioning).toEqual(["8", 0]);
+    expect(graph["16"]?.inputs.images).toEqual(["14", 0]);
+  });
+
+  test("refuse une suite trop courte pour garder autant d'images neuves que reprises", () => {
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, duration: 1.5, continueFrom: "prev.mp4" })).toThrow("au moins 44 images");
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, duration: 2.3, continueFrom: "prev.mp4" })).not.toThrow();
+  });
+
   test("ajoute meta au nœud 8", () => {
     expect(buildMiniMaxH3ReferencePrompt(options, { run: "a" })["8"]?._meta.run).toBe("a");
   });
@@ -256,10 +298,10 @@ describe("pose dessinée et squelettes", () => {
 });
 
 describe("generateMiniMaxH3Reference", () => {
-  test("envoie images, vidéos et pose dans l'ordre, puis renvoie la vidéo d'abord", async () => {
+  test("envoie images, vidéos, pose et continueFrom dans l'ordre, puis renvoie la vidéo d'abord", async () => {
     const outputDir = await mkdtemp(join(tmpdir(), "minimax-h3-ref-"));
     directories.push(outputDir);
-    const files = ["man.png", "motion.mp4", "dance.mp4"].map((name) => join(outputDir, name));
+    const files = ["man.png", "motion.mp4", "dance.mp4", "prev.mp4"].map((name) => join(outputDir, name));
     for (const file of files) await Bun.write(file, new Uint8Array([1]));
     let postedPrompt = "";
     let uploads = 0;
@@ -297,6 +339,8 @@ describe("generateMiniMaxH3Reference", () => {
         referenceImages: [files[0]!],
         referenceVideos: [files[1]!],
         pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: files[2]! },
+        duration: 7,
+        continueFrom: files[3]!,
       },
       { server: "http://127.0.0.1:9", outputDir },
     );
@@ -305,6 +349,8 @@ describe("generateMiniMaxH3Reference", () => {
     expect(graph["20"]?.inputs.image).toBe("up1");
     expect(graph["40"]?.inputs.file).toBe("up2");
     expect(graph["30"]?.inputs.file).toBe("up3");
+    expect(graph["100"]?.inputs.file).toBe("up4");
+    expect(graph["17"]?.inputs.filename_prefix).toBe(MINIMAX_H3_REFERENCE_PREFIX);
     expect(paths[0]).toEndWith("-clip.mp4");
     expect(paths[1]).toEndWith("-clip_last.png");
   });

@@ -34,6 +34,11 @@ const DMD_LORA = "minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors";
 const DMD_STEPS = 8;
 const UPSCALE_SPARSE_START = 0.2;
 const FPS = 24;
+/**
+ * Images de la fin de `continueFrom` reprises au début de la suite, son compris (Motion Context
+ * des workflows de DENO). 22 = 17 + 5, une longueur de clip que `MiniMaxH3AddGuide` garde entière.
+ */
+export const MINIMAX_H3_CONTEXT_FRAMES = 22;
 
 /** Limites du nœud `MiniMaxH3ReferenceToVideo`. */
 export const MINIMAX_H3_MAX_REFERENCE_IMAGES = 9;
@@ -84,6 +89,7 @@ export const MINIMAX_H3_REFERENCE_DEFAULTS = {
     pika: false,
     sparseAttention: false,
     upscale: false,
+    continueFrom: null,
     loras: [],
     unetName: MINIMAX_H3_REF2VA_UNET,
     saveLastFrame: true,
@@ -143,6 +149,16 @@ export type MiniMaxH3ReferenceOptions = {
      * Nvidia ou AMD. Pas avec `pose`.
      */
     upscale: boolean;
+    /**
+     * Vidéo dont celle-ci est la suite, dans le même plan (longtake par segments, voir
+     * `generateMiniMaxH3Longtake`) : ses `MINIMAX_H3_CONTEXT_FRAMES` dernières images et leur son
+     * sont ancrés au début (`MiniMaxH3AddGuide` en frame 0), puis coupés de la vidéo enregistrée,
+     * qui se recolle donc bout à bout derrière `continueFrom`. Le prompt doit partir de l'état où
+     * `continueFrom` finit (places, poses, cadrage). Nom dans `input` pour
+     * `buildMiniMaxH3ReferencePrompt`, chemin local pour `generateMiniMaxH3Reference` ; `null` sans.
+     * Nœuds du cœur de ComfyUI seulement.
+     */
+    continueFrom: string | null;
     /** LoRA MiniMax H3, après la Turbo ou la Pika ; aussi sous la LoRA DMD avec `upscale`. */
     loras: LoRA[];
     /** Nom de fichier dans `models/diffusion_models/` : une diffusion ref2va. */
@@ -164,8 +180,14 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
     }
 }
 
-/** Lève une erreur si `turbo` et `pika`, ou `upscale` et `pose`, sont demandés ensemble. */
-function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika" | "upscale" | "pose">): void {
+/**
+ * Lève une erreur si `turbo` et `pika`, ou `upscale` et `pose`, sont demandés ensemble, ou si une
+ * suite (`continueFrom`) est trop courte pour garder autant d'images neuves que d'images reprises.
+ */
+function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika" | "upscale" | "pose" | "continueFrom" | "duration">): void {
+    if (options.continueFrom !== null && minimaxH3FrameCount(options.duration) < 2 * MINIMAX_H3_CONTEXT_FRAMES) {
+        throw new Error(`MiniMax H3 ref2va : une suite (\`continueFrom\`) dure au moins ${2 * MINIMAX_H3_CONTEXT_FRAMES} images, pas ${minimaxH3FrameCount(options.duration)} (${options.duration} s)`);
+    }
     if (options.turbo && options.pika) {
         throw new Error("MiniMax H3 ref2va : `turbo` ou `pika`, pas les deux");
     }
@@ -189,7 +211,8 @@ function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika"
  * partir de 150) reprend le latent de 13 : vidéo agrandie (70, 71), son figé par un masque nul
  * (72, 73), un pas DMD (82) ; 14 décode la vidéo de 82, 15 le son de 13. Avec `pose`, la vidéo (30, 31) passe par
  * RT-DETR (32, 33) et SDPose (34 à 36), ou va droit au ControlNet avec `pose.drawn` ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
- * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
+ * les squelettes sur le modèle, après les LoRA. Avec `continueFrom`, 100 à 106 (voir
+ * `addContinuation`). Avec `saveLastFrame`, 93 et 94 comme l'i2v.
  *
  * `meta` s'ajoute au `_meta` du nœud 8.
  */
@@ -308,6 +331,7 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
     }
     graph["12"]!.inputs.model = [model, 0];
 
+    if (options.continueFrom !== null) addContinuation(graph, options.continueFrom);
     if (options.upscale) addUpscalePass(graph, options.loras);
 
     if (options.saveLastFrame) {
@@ -382,6 +406,30 @@ function addUpscalePass(graph: ApiPrompt, loras: LoRA[]): void {
     graph["14"]!.inputs.samples = ["82", 0];
 }
 
+/**
+ * Suite de `file` : sa vidéo (100, 101), ses `MINIMAX_H3_CONTEXT_FRAMES` dernières images (102)
+ * et leur son (103) ancrés en frame 0 par `MiniMaxH3AddGuide` (104), qui alimente le guide (12) ;
+ * puis ces images et leur son sont coupés de la sortie (105, 106) avant `CreateVideo` (16). La
+ * passe 2 d'`upscale` garde le conditionnement de 8 : ses latents sont à l'autre taille.
+ */
+function addContinuation(graph: ApiPrompt, file: string): void {
+    const seconds = MINIMAX_H3_CONTEXT_FRAMES / FPS;
+    graph["100"] = {inputs: {file}, class_type: "LoadVideo", _meta: {title: "Vidéo continuée"}};
+    graph["101"] = {inputs: {video: ["100", 0]}, class_type: "GetVideoComponents", _meta: {}};
+    graph["102"] = {inputs: {image: ["101", 0], batch_index: -MINIMAX_H3_CONTEXT_FRAMES, length: MINIMAX_H3_CONTEXT_FRAMES}, class_type: "ImageFromBatch", _meta: {title: "Fin de la vidéo continuée"}};
+    graph["103"] = {inputs: {audio: ["101", 1], start_index: -seconds, duration: seconds}, class_type: "TrimAudioDuration", _meta: {}};
+    graph["104"] = {
+        inputs: {positive: ["8", 0], vae: ["6", 0], audio_vae: ["7", 0], latent: ["8", 1], image: ["102", 0], audio: ["103", 0], frame_idx: 0},
+        class_type: "MiniMaxH3AddGuide",
+        _meta: {},
+    };
+    graph["12"]!.inputs.conditioning = ["104", 0];
+    graph["105"] = {inputs: {image: ["14", 0], batch_index: MINIMAX_H3_CONTEXT_FRAMES, length: 4096}, class_type: "ImageFromBatch", _meta: {title: "Sans les images reprises"}};
+    graph["106"] = {inputs: {audio: ["15", 0], start_index: seconds, duration: 3600}, class_type: "TrimAudioDuration", _meta: {}};
+    graph["16"]!.inputs.images = ["105", 0];
+    graph["16"]!.inputs.audio = ["106", 0];
+}
+
 /** `LoadVideo` (30) et ses images (31) ; renvoie le nœud des images. */
 function loadPoseVideo(graph: ApiPrompt, file: string, title: string): string {
     graph["30"] = {inputs: {file}, class_type: "LoadVideo", _meta: {title}};
@@ -453,20 +501,30 @@ export async function generateMiniMaxH3PoseSkeleton(options: MiniMaxH3PoseSkelet
 }
 
 /**
- * Envoie les images, les vidéos de référence et la vidéo de la pose (chemins locaux), lance le
+ * Envoie les images, les vidéos de référence, la vidéo de la pose et `continueFrom` (chemins locaux), lance le
  * graphe ref2va, attend la fin et enregistre la vidéo avec son son. Renvoie la vidéo d'abord,
  * puis, avec `saveLastFrame`, le PNG de sa dernière image.
  */
 export async function generateMiniMaxH3Reference(options: MiniMaxH3ReferenceOptions, settings: GenerateSettings = {}): Promise<string[]> {
+    return runMiniMaxH3Reference(options, settings, MINIMAX_H3_REFERENCE_PREFIX);
+}
+
+/** `generateMiniMaxH3Reference` avec un autre préfixe de vidéo (`generateMiniMaxH3Longtake`). */
+export async function runMiniMaxH3Reference(options: MiniMaxH3ReferenceOptions, settings: GenerateSettings, prefix: string): Promise<string[]> {
     checkReferences(options);
     checkSampling(options);
     const images = options.referenceImages.length;
     const videos = options.referenceVideos.length;
-    const paths = [...options.referenceImages, ...options.referenceVideos, options.pose?.video ?? null];
-    return videoFirst(await runGraphWithUploads(paths, settings, (names) => buildMiniMaxH3ReferencePrompt({
-        ...options,
-        referenceImages: names.slice(0, images) as string[],
-        referenceVideos: names.slice(images, images + videos) as string[],
-        pose: options.pose === null ? null : {...options.pose, video: names[images + videos]!},
-    }, settings.meta ?? null)));
+    const paths = [...options.referenceImages, ...options.referenceVideos, options.pose?.video ?? null, options.continueFrom];
+    return videoFirst(await runGraphWithUploads(paths, settings, (names) => {
+        const graph = buildMiniMaxH3ReferencePrompt({
+            ...options,
+            referenceImages: names.slice(0, images) as string[],
+            referenceVideos: names.slice(images, images + videos) as string[],
+            pose: options.pose === null ? null : {...options.pose, video: names[images + videos]!},
+            continueFrom: names[images + videos + 1] ?? null,
+        }, settings.meta ?? null);
+        graph["17"]!.inputs.filename_prefix = prefix;
+        return graph;
+    }));
 }

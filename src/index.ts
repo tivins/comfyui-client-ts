@@ -71,6 +71,7 @@ export {
 export type {MiniMaxH3Options} from "./models/minimax-h3";
 
 export {
+    MINIMAX_H3_CONTEXT_FRAMES,
     MINIMAX_H3_MAX_REFERENCE_IMAGES,
     MINIMAX_H3_MAX_REFERENCE_VIDEOS,
     MINIMAX_H3_POSE_DEFAULTS,
@@ -84,6 +85,11 @@ export {
     generateMiniMaxH3Reference,
 } from "./models/minimax-h3-reference";
 export type {MiniMaxH3Pose, MiniMaxH3PoseSkeletonOptions, MiniMaxH3ReferenceOptions} from "./models/minimax-h3-reference";
+
+export {MINIMAX_H3_LONGTAKE_PREFIX, generateMiniMaxH3Longtake} from "./models/minimax-h3-longtake";
+export type {MiniMaxH3Longtake, MiniMaxH3LongtakeOptions, MiniMaxH3LongtakeSegment} from "./models/minimax-h3-longtake";
+
+export {concatVideos} from "./ffmpeg";
 
 export {
     MINIMAX_H3_IMAGE_DEFAULTS,

@@ -3,6 +3,7 @@ import {basename, dirname, extname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 
 import {DEFAULT_SERVER, type GenerateSettings} from "./client";
+import {run} from "./ffmpeg";
 import type {Logger} from "./logger";
 import {generateMiniMaxMusic3, MINIMAX_MUSIC3_DEFAULTS, type MiniMaxMusic3Options} from "./models/minimax-music3";
 
@@ -154,19 +155,6 @@ export function loudnormFilter(lufs: number, measure?: LoudnormMeasure): string 
     return `${target}:measured_I=${measure.input_i}:measured_TP=${measure.input_tp}`
         + `:measured_LRA=${measure.input_lra}:measured_thresh=${measure.input_thresh}`
         + `:offset=${measure.target_offset}:linear=true`;
-}
-
-async function run(command: string[]): Promise<string> {
-    const process = Bun.spawn(command, {stdout: "pipe", stderr: "pipe"});
-    const [stdout, stderr, code] = await Promise.all([
-        new Response(process.stdout).text(),
-        new Response(process.stderr).text(),
-        process.exited,
-    ]);
-    if (code !== 0) {
-        throw new Error(`${command[0]} a échoué (${code}) : ${stderr.trim().split("\n").at(-1)}`);
-    }
-    return stdout + stderr;
 }
 
 async function probe(path: string, entry: string): Promise<string> {

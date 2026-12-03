@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.37.0 — 2026-12-03
+
+`generateMiniMaxH3Longtake({ ...options, segments: [{ prompt, duration }, …] })` : longtake par segments, un plan sans coupe plus long qu'une génération, d'après le workflow « Longtake Segment » de DENO mais avec les seuls nœuds du cœur de ComfyUI (pas le pack GPL H3 Motion Context). Chaque segment est un rendu ref2va dont le début reprend la fin du précédent ; le segment n prend la graine `seed + n - 1` ; les segments sont recollés par ffmpeg. Renvoie `{ video, segments, lastFrame }`. Sur la scène du port (3 × 7 s, 20 s, 960 × 544, `pika`, 316 à 379 s par segment sur 16 Go) : un seul plan, identités tenues, quatre répliques exactes, raccords presque invisibles. `pose` et les segments de moins de 44 images (à partir du 2e) sont refusés avant le premier rendu.
+
+`MiniMaxH3ReferenceOptions.continueFrom` (`null` dans `MINIMAX_H3_REFERENCE_DEFAULTS`) : la vidéo dont celle-ci est la suite. Ses `MINIMAX_H3_CONTEXT_FRAMES` (22) dernières images et leur son sont ancrés en frame 0 par `MiniMaxH3AddGuide`, puis coupés de la vidéo enregistrée (nœuds 100 à 106). Avec `upscale`, la passe 2 garde le conditionnement d'origine. Un `MiniMaxH3ReferenceOptions` écrit à la main doit maintenant donner `continueFrom` ; partir de `MINIMAX_H3_REFERENCE_DEFAULTS` suffit.
+
+`concatVideos(inputs, output)` (nouveau module `ffmpeg.ts`, qui reprend aussi le lanceur de `batch-music`) recolle des vidéos avec leur son, réencodées en H.264 et AAC. Demandé par l'utilisateur.
+
 ## 0.36.3 — 2026-12-03
 
 Typage : `KREA2_EDIT_DEFAULTS` est vérifié contre `Krea2EditOptions` (sans `prompt`, `negativePrompt` ni `referenceImage`). Depuis 0.33.0, `bunx tsc --noEmit` échouait sur `unetName`, absent du type de `satisfies`, ici et dans les projets qui vérifient les types de la lib. Valeurs inchangées.
