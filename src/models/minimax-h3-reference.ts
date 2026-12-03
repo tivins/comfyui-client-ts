@@ -16,6 +16,12 @@ const TURBO_STEPS = 4;
 const PIKA_LORA = "pika_h3_flex_ref2va_v1_avg_rank_55_bf16.safetensors";
 const PIKA_SIGMAS = "1, 0.972972972973, 0.923076923077, 0.8, 0.571428571429, 0.333333333333, 0";
 const PIKA_SHIFT = {video: 12, audio: 3};
+/**
+ * Attention creuse (`BlockSparseAttention`, sol-attn) : tau 1,3 comme les workflows de DENO,
+ * mais dense jusqu'à 70 % du calcul. Plus tôt (20 %, défaut du nœud), les premiers pas en
+ * creux dédoublent les personnages et font glisser le décor.
+ */
+const SPARSE_ATTENTION = {tau: 1.3, startPercent: 0.7};
 const FPS = 24;
 
 /** Limites du nœud `MiniMaxH3ReferenceToVideo`. */
@@ -65,6 +71,7 @@ export const MINIMAX_H3_REFERENCE_DEFAULTS = {
     steps: 20,
     turbo: false,
     pika: false,
+    sparseAttention: false,
     loras: [],
     unetName: MINIMAX_H3_REF2VA_UNET,
     saveLastFrame: true,
@@ -106,6 +113,12 @@ export type MiniMaxH3ReferenceOptions = {
      * changer de timbre. Pas avec `turbo`.
      */
     pika: boolean;
+    /**
+     * Attention creuse (sol-attn, tau 1,3) sur les derniers 30 % du calcul : avec `pika`, 3 pas
+     * creux sur 6, 272 s au lieu de 434 s (8 s, 1024 × 576), même scène, son et répliques
+     * intacts. Demande le nœud `BlockSparseAttention` (cœur de ComfyUI) et un GPU Nvidia ou AMD.
+     */
+    sparseAttention: boolean;
     /** LoRA MiniMax H3, après la Turbo ou la Pika. */
     loras: LoRA[];
     /** Nom de fichier dans `models/diffusion_models/` : une diffusion ref2va. */
@@ -143,7 +156,9 @@ function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika"
  * `GetVideoComponents` 50…, entrées `ref_videos.ref_video_<i>`, sans leur son). Échantillonnage
  * comme l'i2v : `res_multistep` / `simple`, `BasicGuider` sans CFG. La LoRA Turbo ou Pika (4) puis
  * les `loras` (à partir de 130) suivent la diffusion (3). Avec `pika`, `KSamplerSelect` (10) passe
- * à `lcm`, 11 devient `ManualSigmas` et `MiniMaxH3SigmaShift` (62) se place avant le guide (12). Avec `pose`, la vidéo (30, 31) passe par
+ * à `lcm`, 11 devient `ManualSigmas` et `MiniMaxH3SigmaShift` (62) se place avant le guide (12).
+ * Avec `sparseAttention`, `BlockSparseAttention` (63) est le dernier patch avant le guide, après
+ * le shift dont il lit les sigmas. Avec `pose`, la vidéo (30, 31) passe par
  * RT-DETR (32, 33) et SDPose (34 à 36), ou va droit au ControlNet avec `pose.drawn` ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
  * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
  *
@@ -242,6 +257,25 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
         graph["11"] = {inputs: {sigmas: PIKA_SIGMAS}, class_type: "ManualSigmas", _meta: {}};
     } else {
         graph["11"]!.inputs.model = [model, 0];
+    }
+    if (options.sparseAttention) {
+        graph["63"] = {
+            inputs: {
+                model: [model, 0],
+                selection: "sol-attn",
+                "selection.tau": SPARSE_ATTENTION.tau,
+                start_percent: SPARSE_ATTENTION.startPercent,
+                end_percent: 1,
+                dense_blocks: "",
+                min_tokens: 12288,
+                extra_tokens: 256,
+                sink_conditioning: "exact_kv_and_rows",
+                verbose: false,
+            },
+            class_type: "BlockSparseAttention",
+            _meta: {},
+        };
+        model = "63";
     }
     graph["12"]!.inputs.model = [model, 0];
 

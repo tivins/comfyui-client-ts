@@ -107,6 +107,33 @@ describe("buildMiniMaxH3ReferencePrompt", () => {
     expect(graph["13"]?.inputs.sigmas).toEqual(["11", 0]);
   });
 
+  test("attention creuse : dernier patch avant le guide, après le shift Pika", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, pika: true, sparseAttention: true });
+
+    expect(graph["63"]?.class_type).toBe("BlockSparseAttention");
+    expect(graph["63"]?.inputs).toMatchObject({
+      model: ["62", 0],
+      selection: "sol-attn",
+      "selection.tau": 1.3,
+      start_percent: 0.7,
+      end_percent: 1,
+      sink_conditioning: "exact_kv_and_rows",
+    });
+    expect(graph["12"]?.inputs.model).toEqual(["63", 0]);
+  });
+
+  test("attention creuse sans Pika : après les LoRA, le planificateur garde le modèle dense", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({ ...options, sparseAttention: true, loras: [{ model: "style.safetensors", weight: 0.5 }] });
+
+    expect(graph["63"]?.inputs.model).toEqual(["130", 0]);
+    expect(graph["12"]?.inputs.model).toEqual(["63", 0]);
+    expect(graph["11"]?.inputs.model).toEqual(["130", 0]);
+  });
+
+  test("sans attention creuse : pas de nœud 63", () => {
+    expect(buildMiniMaxH3ReferencePrompt(options)["63"]).toBeUndefined();
+  });
+
   test("refuse turbo et pika ensemble", () => {
     expect(() => buildMiniMaxH3ReferencePrompt({ ...options, turbo: true, pika: true })).toThrow("pas les deux");
   });
