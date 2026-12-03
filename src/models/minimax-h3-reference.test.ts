@@ -86,6 +86,31 @@ describe("buildMiniMaxH3ReferencePrompt", () => {
     expect(graph["11"]?.inputs.steps).toBe(4);
   });
 
+  test("Pika 6 pas : LoRA, lcm, sigmas à la main, shift 12/3 après les LoRA et la pose", () => {
+    const graph = buildMiniMaxH3ReferencePrompt({
+      ...options,
+      pika: true,
+      steps: 30,
+      loras: [{ model: "style.safetensors", weight: 0.5 }],
+      pose: { ...MINIMAX_H3_POSE_DEFAULTS, video: "dance.mp4" },
+    });
+
+    expect(graph["4"]?.inputs.lora_name).toBe("pika_h3_flex_ref2va_v1_avg_rank_55_bf16.safetensors");
+    expect(graph["130"]?.inputs.model).toEqual(["4", 0]);
+    expect(graph["61"]?.inputs.model).toEqual(["130", 0]);
+    expect(graph["62"]?.class_type).toBe("MiniMaxH3SigmaShift");
+    expect(graph["62"]?.inputs).toEqual({ model: ["61", 0], shift_video: 12, shift_audio: 3 });
+    expect(graph["12"]?.inputs.model).toEqual(["62", 0]);
+    expect(graph["10"]?.inputs.sampler_name).toBe("lcm");
+    expect(graph["11"]?.class_type).toBe("ManualSigmas");
+    expect(String(graph["11"]?.inputs.sigmas).split(",")).toHaveLength(7);
+    expect(graph["13"]?.inputs.sigmas).toEqual(["11", 0]);
+  });
+
+  test("refuse turbo et pika ensemble", () => {
+    expect(() => buildMiniMaxH3ReferencePrompt({ ...options, turbo: true, pika: true })).toThrow("pas les deux");
+  });
+
   test("sans référence ni pose : texte → vidéo sur la diffusion ref2va", () => {
     const graph = buildMiniMaxH3ReferencePrompt({ ...MINIMAX_H3_REFERENCE_DEFAULTS, prompt: "A cat.", saveLastFrame: false });
 

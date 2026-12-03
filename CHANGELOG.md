@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.0 — 2026-12-03
+
+`MiniMaxH3ReferenceOptions.pika` (`false` dans `MINIMAX_H3_REFERENCE_DEFAULTS`) : LoRA Pika ref2va de Kijai en 6 pas, échantillonnage `lcm` sur des sigmas fixes (`ManualSigmas`) et `MiniMaxH3SigmaShift` 12 / 3 placé après les LoRA et la pose ; `steps` est alors ignoré. Réglages repris des workflows H3 de DENO. Sur la scène à trois personnages et quatre images (8 s, 1024 × 576), 434 s au lieu de 692 s en 10 pas, même scène à graine égale, répliques exactes, son ~4 LU plus fort au timbre jugé bon à l'écoute. `turbo` et `pika` ensemble lèvent une erreur. Le serveur doit avoir `pika_h3_flex_ref2va_v1_avg_rank_55_bf16.safetensors` dans `loras` (`download_minimax_h3.sh pika`). Un `MiniMaxH3ReferenceOptions` écrit à la main doit maintenant donner `pika` ; partir de `MINIMAX_H3_REFERENCE_DEFAULTS` suffit. La doc du prompt ref2va décrit le format en six sections. Demandé par l'utilisateur.
+
 ## 0.33.0 — 2026-11-25
 
 `KREA2_DEFAULTS` passe au Krea 2 turbo : `unetName` vaut `krea2_turbo_int8_convrot.safetensors` et `steps` 8 (au lieu de `museByStableYogi_v35Int8Extended.safetensors` à 16 pas). Sur une RTX 5060 Ti, une image de 1 Mpx prend ~20 s au lieu de ~45 s, sans perte visible sur des croquis de storyboard (essais de demo_videos). Le serveur doit avoir ce fichier dans `diffusion_models`. `KREA2_EDIT_DEFAULTS` garde l'ancien UNET à 16 pas : la LoRA de retouche d'identité n'a pas été essayée sur le turbo. `unetName` et `steps` donnés à la main redonnent l'ancien comportement. Demandé par l'utilisateur depuis demo_videos.

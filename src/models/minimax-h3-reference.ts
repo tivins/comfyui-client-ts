@@ -9,6 +9,13 @@ export const MINIMAX_H3_REF2VA_UNET = "minimax_h3_ref2va_pruned_int8_convrot.saf
 /** LoRA Turbo 4 pas de ref2va (`models/loras/`). */
 const TURBO_LORA = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
 const TURBO_STEPS = 4;
+/**
+ * LoRA Pika « flex » ref2va de Kijai (`download_minimax_h3.sh pika`) et son échantillonnage :
+ * `lcm`, 6 sigmas à la main, `MiniMaxH3SigmaShift` 12 / 3 (réglages des workflows H3 de DENO).
+ */
+const PIKA_LORA = "pika_h3_flex_ref2va_v1_avg_rank_55_bf16.safetensors";
+const PIKA_SIGMAS = "1, 0.972972972973, 0.923076923077, 0.8, 0.571428571429, 0.333333333333, 0";
+const PIKA_SHIFT = {video: 12, audio: 3};
 const FPS = 24;
 
 /** Limites du nœud `MiniMaxH3ReferenceToVideo`. */
@@ -57,6 +64,7 @@ export const MINIMAX_H3_REFERENCE_DEFAULTS = {
     duration: 5,
     steps: 20,
     turbo: false,
+    pika: false,
     loras: [],
     unetName: MINIMAX_H3_REF2VA_UNET,
     saveLastFrame: true,
@@ -64,10 +72,11 @@ export const MINIMAX_H3_REFERENCE_DEFAULTS = {
 
 export type MiniMaxH3ReferenceOptions = {
     /**
-     * Le modèle lit `<Picture n>` (n-ième de `referenceImages`) et `<Video n>` ; une ligne
-     * `Audio:` décrit le son. Il suit bien une phrase par référence (« <Picture 1> is the
-     * woman: keep her face … exactly as in <Picture 1> ») et le rôle de chaque vidéo
-     * (« Use <Video 1> only for body motion and camera movement »).
+     * Le modèle lit `<Picture n>` (n-ième de `referenceImages`) et `<Video n>`. Le format en six
+     * sections (`subject_definitions:`, `summary:`, `retention_analysis:`,
+     * `detailed_description:`, `overall_soundscape:`, `non_diegetic_music:`) tient le mieux une
+     * scène à plusieurs personnages ; un prompt libre avec une ligne `Audio:` marche aussi. Dire
+     * le rôle de chaque vidéo (« Use <Video 1> only for body motion and camera movement »).
      */
     prompt: string;
     /** 0 à 9 images (personnages, objets, lieu). Noms dans `input` ou chemins locaux, comme `pose.video`. */
@@ -87,11 +96,17 @@ export type MiniMaxH3ReferenceOptions = {
     seed: number;
     /** Secondes à 24 images/s, sur la grille 17k + 5 ; voir `minimaxH3FrameCount`. */
     duration: number;
-    /** Pas sans `turbo`. */
+    /** Pas sans `turbo` ni `pika`. */
     steps: number;
     /** LoRA Turbo ref2va 4 pas : `steps` est ignoré, environ 4 fois plus rapide, plus contrasté, son plus fort. */
     turbo: boolean;
-    /** LoRA MiniMax H3, après la Turbo. */
+    /**
+     * LoRA Pika ref2va, 6 pas (`lcm`, sigmas fixes, shift 12 / 3) : `steps` est ignoré. Environ
+     * 1,6 fois plus rapide que 10 pas, même scène à graine égale, son plus fort (~4 LU) sans
+     * changer de timbre. Pas avec `turbo`.
+     */
+    pika: boolean;
+    /** LoRA MiniMax H3, après la Turbo ou la Pika. */
     loras: LoRA[];
     /** Nom de fichier dans `models/diffusion_models/` : une diffusion ref2va. */
     unetName: string;
@@ -112,6 +127,13 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
     }
 }
 
+/** Lève une erreur si `turbo` et `pika` sont demandés ensemble. */
+function checkSampling(options: Pick<MiniMaxH3ReferenceOptions, "turbo" | "pika">): void {
+    if (options.turbo && options.pika) {
+        throw new Error("MiniMax H3 ref2va : `turbo` ou `pika`, pas les deux");
+    }
+}
+
 /**
  * Graphe API des modèles de workflow « MiniMax H3 Reference to Video » (`video_minimax_h3_r2v`)
  * et, avec `pose`, « MiniMax H3 Fun ControlNet Union » (`video_minimax_h3_fun_controlnet_union`).
@@ -119,8 +141,9 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
  * `MiniMaxH3ReferenceToVideo` (8) encode le prompt et les références : les images (`LoadImage`
  * 20…28, entrées `ref_images.ref_image_<i>`) et les vidéos (`LoadVideo` 40… puis
  * `GetVideoComponents` 50…, entrées `ref_videos.ref_video_<i>`, sans leur son). Échantillonnage
- * comme l'i2v : `res_multistep` / `simple`, `BasicGuider` sans CFG. La LoRA Turbo (4) puis les
- * `loras` (à partir de 130) suivent la diffusion (3). Avec `pose`, la vidéo (30, 31) passe par
+ * comme l'i2v : `res_multistep` / `simple`, `BasicGuider` sans CFG. La LoRA Turbo ou Pika (4) puis
+ * les `loras` (à partir de 130) suivent la diffusion (3). Avec `pika`, `KSamplerSelect` (10) passe
+ * à `lcm`, 11 devient `ManualSigmas` et `MiniMaxH3SigmaShift` (62) se place avant le guide (12). Avec `pose`, la vidéo (30, 31) passe par
  * RT-DETR (32, 33) et SDPose (34 à 36), ou va droit au ControlNet avec `pose.drawn` ; `MiniMaxH3FunControlNetApply` (61, patch 60) branche
  * les squelettes sur le modèle, après les LoRA. Avec `saveLastFrame`, 93 et 94 comme l'i2v.
  *
@@ -128,6 +151,7 @@ function checkReferences(options: Pick<MiniMaxH3ReferenceOptions, "referenceImag
  */
 export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions, meta: Record<string, ApiInput> | null = null): ApiPrompt {
     checkReferences(options);
+    checkSampling(options);
     const graph: ApiPrompt = {
         "3": {inputs: {unet_name: options.unetName, weight_dtype: "default"}, class_type: "UNETLoader", _meta: {}},
         "5": {inputs: {clip_name: "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", type: "minimax", device: "default"}, class_type: "CLIPLoader", _meta: {}},
@@ -185,8 +209,9 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
     }
 
     let model = "3";
-    if (options.turbo) {
-        graph["4"] = {inputs: {model: ["3", 0], lora_name: TURBO_LORA, strength_model: 1}, class_type: "LoraLoaderModelOnly", _meta: {}};
+    if (options.turbo || options.pika) {
+        const lora = options.pika ? PIKA_LORA : TURBO_LORA;
+        graph["4"] = {inputs: {model: ["3", 0], lora_name: lora, strength_model: 1}, class_type: "LoraLoaderModelOnly", _meta: {}};
         model = "4";
     }
     chainLoras(graph, options.loras, model, "12", 130);
@@ -206,7 +231,18 @@ export function buildMiniMaxH3ReferencePrompt(options: MiniMaxH3ReferenceOptions
         };
         model = "61";
     }
-    graph["11"]!.inputs.model = [model, 0];
+    if (options.pika) {
+        graph["62"] = {
+            inputs: {model: [model, 0], shift_video: PIKA_SHIFT.video, shift_audio: PIKA_SHIFT.audio},
+            class_type: "MiniMaxH3SigmaShift",
+            _meta: {},
+        };
+        model = "62";
+        graph["10"]!.inputs.sampler_name = "lcm";
+        graph["11"] = {inputs: {sigmas: PIKA_SIGMAS}, class_type: "ManualSigmas", _meta: {}};
+    } else {
+        graph["11"]!.inputs.model = [model, 0];
+    }
     graph["12"]!.inputs.model = [model, 0];
 
     if (options.saveLastFrame) {
@@ -299,6 +335,7 @@ export async function generateMiniMaxH3PoseSkeleton(options: MiniMaxH3PoseSkelet
  */
 export async function generateMiniMaxH3Reference(options: MiniMaxH3ReferenceOptions, settings: GenerateSettings = {}): Promise<string[]> {
     checkReferences(options);
+    checkSampling(options);
     const images = options.referenceImages.length;
     const videos = options.referenceVideos.length;
     const paths = [...options.referenceImages, ...options.referenceVideos, options.pose?.video ?? null];
